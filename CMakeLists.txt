@@ -15,6 +15,7 @@ endif()
 
 option(KV2_BUILD_VISUALIZER "Build the 30 FPS SDL2 + OpenCV desktop visualizer" ${_KV2_DEFAULT_VISUALIZER})
 option(KV2_BUILD_EXAMPLES   "Build C++ SDK quickstart example" ON)
+option(KV2_BUILD_TESTS      "Build C++ unit tests" ON)
 
 if(NOT DEFINED FREENECT2_ROOT)
     if(WIN32)
@@ -55,6 +56,7 @@ set(SDK_RPATH "${FREENECT2_ROOT}/lib;/usr/local/cuda-12.6/lib64;/usr/local/cuda/
 
 add_library(kinectv2_sdk SHARED
     src/kinectv2_sdk.cpp
+    src/clock_sync.hpp
 )
 target_compile_definitions(kinectv2_sdk PRIVATE KV2_SDK_EXPORTS)
 target_include_directories(kinectv2_sdk
@@ -157,4 +159,22 @@ if(KV2_BUILD_EXAMPLES)
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bin"
         )
     endif()
+endif()
+
+if(KV2_BUILD_TESTS)
+    enable_testing()
+    add_executable(test_clock_sync
+        tests/test_clock_sync.cpp
+    )
+    target_include_directories(test_clock_sync PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    if(MSVC)
+        target_compile_options(test_clock_sync PRIVATE /O2 /W3 /EHsc /utf-8)
+    else()
+        target_compile_options(test_clock_sync PRIVATE -O2 -Wall -Wextra)
+    endif()
+    target_link_libraries(test_clock_sync PRIVATE Threads::Threads)
+    add_test(NAME test_clock_sync COMMAND test_clock_sync)
 endif()

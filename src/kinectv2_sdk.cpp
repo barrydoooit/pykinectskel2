@@ -24,6 +24,7 @@
 #endif
 
 #include "kinectv2_sdk.h"
+#include "clock_sync.hpp"
 
 #include <libfreenect2/frame_listener_impl.h>
 #include <libfreenect2/led_settings.h>
@@ -31,6 +32,15 @@
 #include <libfreenect2/logger.h>
 #include <libfreenect2/packet_pipeline.h>
 #include <libfreenect2/registration.h>
+
+namespace libfreenect2 {
+/* Exact ABI mirror of internal libfreenect2/data_callback.h:
+ * single virtual entry at vtable slot 0 with no virtual destructor. */
+class DataCallback {
+public:
+    virtual void onDataReceived(unsigned char* buffer, size_t n) = 0;
+};
+} // namespace libfreenect2
 
 #include <math.h>
 #include <stdio.h>
@@ -380,6 +390,98 @@ struct FrameSlot {
     int  readers = 0;
     bool busy_capture = false;
     bool busy_skel = false;
+
+    double   rgb_capture_timestamp_sec = 0.0;
+    double   depth_capture_timestamp_sec = 0.0;
+    float    color_exposure_ms = 0.0f;
+    uint32_t color_raw_timestamp_ticks = 0;
+    uint32_t depth_raw_timestamp_ticks = 0;
+    uint32_t clock_sync_locked = 0;
+};
+
+class RgbParserTap final : public libfreenect2::DataCallback {
+public:
+    RgbParserTap(libfreenect2::DataCallback* downstream, kv2::detail::SensorClockSync* sync)
+        : downstream_(downstream), sync_(sync) {}
+
+    void reset() { tap_.reset(); }
+
+    void onDataReceived(unsigned char* buffer, size_t length) override {
+        uint32_t ts = 0;
+        if (tap_.feed(buffer, length, &ts) && sync_) {
+            sync_->observe(ts, kv2::detail::sample_host_clocks());
+        }
+        if (downstream_) {
+            downstream_->onDataReceived(buffer, length);
+        }
+    }
+
+private:
+    libfreenect2::DataCallback*   downstream_;
+    kv2::detail::SensorClockSync* sync_;
+    kv2::detail::RgbPacketTapCore tap_;
+};
+
+class IrParserTap final : public libfreenect2::DataCallback {
+public:
+    IrParserTap(libfreenect2::DataCallback* downstream, kv2::detail::SensorClockSync* sync)
+        : downstream_(downstream), sync_(sync) {}
+
+    void reset() { tap_.reset(); }
+
+    void onDataReceived(unsigned char* buffer, size_t length) override {
+        uint32_t ts = 0;
+        if (tap_.feed(buffer, length, &ts) && sync_) {
+            sync_->observe(ts, kv2::detail::sample_host_clocks());
+        }
+        if (downstream_) {
+            downstream_->onDataReceived(buffer, length);
+        }
+    }
+
+private:
+    libfreenect2::DataCallback*   downstream_;
+    kv2::detail::SensorClockSync* sync_;
+    kv2::detail::IrPacketTapCore  tap_;
+};
+
+class TimestampedPipeline final : public libfreenect2::PacketPipeline {
+public:
+    TimestampedPipeline(
+        std::unique_ptr<libfreenect2::PacketPipeline> inner,
+        kv2::detail::SensorClockSync* color_sync,
+        kv2::detail::SensorClockSync* depth_sync
+    ) : inner_(std::move(inner)),
+        rgb_tap_(inner_ ? inner_->getRgbPacketParser() : nullptr, color_sync),
+        ir_tap_(inner_ ? inner_->getIrPacketParser() : nullptr, depth_sync) {}
+
+    ~TimestampedPipeline() override = default;
+
+    void reset_taps() {
+        rgb_tap_.reset();
+        ir_tap_.reset();
+    }
+
+    PacketParser* getRgbPacketParser() const override {
+        return &rgb_tap_;
+    }
+
+    PacketParser* getIrPacketParser() const override {
+        return &ir_tap_;
+    }
+
+    libfreenect2::RgbPacketProcessor* getRgbPacketProcessor() const override {
+        return inner_ ? inner_->getRgbPacketProcessor() : nullptr;
+    }
+
+    libfreenect2::DepthPacketProcessor* getDepthPacketProcessor() const override {
+        return inner_ ? inner_->getDepthPacketProcessor() : nullptr;
+    }
+
+private:
+    std::unique_ptr<libfreenect2::PacketPipeline> inner_;
+    mutable RgbParserTap rgb_tap_;
+    mutable IrParserTap  ir_tap_;
 };
 
 } // namespace
@@ -395,7 +497,10 @@ struct Kv2Device {
 
     libfreenect2::Freenect2 freenect2;
     libfreenect2::PacketPipeline* pipeline = nullptr; // owned by f2_dev after openDevice
+    TimestampedPipeline* ts_pipeline = nullptr;       // non-owning alias to pipeline
     libfreenect2::Freenect2Device* f2_dev = nullptr;
+    kv2::detail::SensorClockSync color_clock_sync{kv2::detail::make_rgb_clock_sync_config()};
+    kv2::detail::SensorClockSync depth_clock_sync{kv2::detail::make_depth_clock_sync_config()};
     std::unique_ptr<libfreenect2::SyncMultiFrameListener> listener;
     std::unique_ptr<libfreenect2::Registration> registration;
 
@@ -416,6 +521,7 @@ struct Kv2Device {
 #endif
     std::mutex worker_io_mtx;
     uint32_t worker_frame_counter = 0;
+    uint64_t frame_seq_counter = 0;
 
     /* Pre-allocated zero-copy frame pool */
     FrameSlot slots[kNumSlots];
@@ -801,7 +907,6 @@ struct Kv2Device {
         libfreenect2::Frame undistorted(512, 424, 4);
         libfreenect2::Frame registered(512, 424, 4);
         FpsMeter fps_meter;
-        uint64_t seq = 0;
 
         const bool want_color = (cfg.stream_flags & KV2_STREAM_COLOR) != 0;
         const bool want_reg   = (cfg.stream_flags & KV2_STREAM_REGISTERED_COLOR) != 0;
@@ -827,14 +932,57 @@ struct Kv2Device {
             }
 
             FrameSlot& slot = slots[slot_idx];
-            slot.frame_seq = ++seq;
+            slot.frame_seq = ++frame_seq_counter;
             slot.timestamp_sec = ts_sec;
             slot.sensor_fps = s_fps;
             slot.stream_flags = cfg.stream_flags;
 
-            libfreenect2::Frame* f_depth = frames[libfreenect2::Frame::Depth];
-            libfreenect2::Frame* f_ir    = frames[libfreenect2::Frame::Ir];
-            libfreenect2::Frame* f_color = want_color || want_reg ? frames[libfreenect2::Frame::Color] : nullptr;
+            auto get_frame = [&](libfreenect2::Frame::Type t) -> libfreenect2::Frame* {
+                auto it = frames.find(t);
+                return (it != frames.end()) ? it->second : nullptr;
+            };
+            libfreenect2::Frame* f_depth = get_frame(libfreenect2::Frame::Depth);
+            libfreenect2::Frame* f_ir    = get_frame(libfreenect2::Frame::Ir);
+            libfreenect2::Frame* f_color = (want_color || want_reg) ? get_frame(libfreenect2::Frame::Color) : nullptr;
+
+            slot.rgb_capture_timestamp_sec = 0.0;
+            slot.depth_capture_timestamp_sec = 0.0;
+            slot.color_exposure_ms = 0.0f;
+            slot.color_raw_timestamp_ticks = 0;
+            slot.depth_raw_timestamp_ticks = 0;
+            slot.clock_sync_locked = 0;
+
+            if (f_color) {
+                if (!color_clock_sync.is_initialized()) {
+                    color_clock_sync.observe(f_color->timestamp, kv2::detail::sample_host_clocks());
+                }
+                float exp_ms = (std::isfinite(f_color->exposure) && f_color->exposure > 0.0f)
+                    ? f_color->exposure
+                    : 0.0f;
+                slot.color_exposure_ms = exp_ms;
+                slot.color_raw_timestamp_ticks = f_color->timestamp;
+                slot.rgb_capture_timestamp_sec = color_clock_sync.map_rgb_capture_sec(
+                    f_color->timestamp,
+                    exp_ms,
+                    cfg.exposure_anchor,
+                    cfg.rgb_latency_offset_sec
+                );
+                if (color_clock_sync.is_locked()) {
+                    slot.clock_sync_locked |= KV2_CLOCK_SYNC_COLOR;
+                }
+            }
+
+            libfreenect2::Frame* f_depth_meta = f_depth ? f_depth : f_ir;
+            if (f_depth_meta) {
+                if (!depth_clock_sync.is_initialized()) {
+                    depth_clock_sync.observe(f_depth_meta->timestamp, kv2::detail::sample_host_clocks());
+                }
+                slot.depth_raw_timestamp_ticks = f_depth_meta->timestamp;
+                slot.depth_capture_timestamp_sec = depth_clock_sync.map_depth_capture_sec(f_depth_meta->timestamp);
+                if (depth_clock_sync.is_locked()) {
+                    slot.clock_sync_locked |= KV2_CLOCK_SYNC_DEPTH;
+                }
+            }
 
             if (f_depth && f_depth->data) {
                 const float* src = reinterpret_cast<const float*>(f_depth->data);
@@ -1074,6 +1222,12 @@ struct Kv2Device {
             out->bodies[i] = s.bodies[i];
         }
         out->_slot_id = idx;
+        out->rgb_capture_timestamp_sec = s.rgb_capture_timestamp_sec;
+        out->depth_capture_timestamp_sec = s.depth_capture_timestamp_sec;
+        out->color_exposure_ms = s.color_exposure_ms;
+        out->color_raw_timestamp_ticks = s.color_raw_timestamp_ticks;
+        out->depth_raw_timestamp_ticks = s.depth_raw_timestamp_ticks;
+        out->clock_sync_locked = s.clock_sync_locked;
     }
 };
 
@@ -1085,6 +1239,8 @@ KV2_API void kv2_default_config(Kv2Config* out_cfg) {
     out_cfg->pipeline = KV2_PIPELINE_AUTO;
     out_cfg->stream_flags = KV2_STREAM_DEFAULT;
     out_cfg->mirror_skeleton = 0;
+    out_cfg->exposure_anchor = KV2_EXPOSURE_ANCHOR_MID;
+    out_cfg->rgb_latency_offset_sec = 0.0;
 }
 
 KV2_API Kv2Device* kv2_open(const Kv2Config* user_cfg, char* err_buf, size_t err_cap) {
@@ -1100,6 +1256,14 @@ KV2_API Kv2Device* kv2_open(const Kv2Config* user_cfg, char* err_buf, size_t err
     if (user_cfg) {
         dev->cfg = *user_cfg;
         if (dev->cfg.stream_flags == 0) dev->cfg.stream_flags = KV2_STREAM_DEFAULT;
+        if (dev->cfg.exposure_anchor != KV2_EXPOSURE_ANCHOR_MID &&
+            dev->cfg.exposure_anchor != KV2_EXPOSURE_ANCHOR_START &&
+            dev->cfg.exposure_anchor != KV2_EXPOSURE_ANCHOR_END) {
+            dev->cfg.exposure_anchor = KV2_EXPOSURE_ANCHOR_MID;
+        }
+        if (!std::isfinite(dev->cfg.rgb_latency_offset_sec)) {
+            dev->cfg.rgb_latency_offset_sec = 0.0;
+        }
     } else {
         kv2_default_config(&dev->cfg);
     }
@@ -1232,12 +1396,20 @@ KV2_API Kv2Device* kv2_open(const Kv2Config* user_cfg, char* err_buf, size_t err
             ? std::string(dev->cfg.serial)
             : dev->freenect2.getDefaultDeviceSerialNumber();
 
-        dev->pipeline = make_pipeline();
+        auto* raw_inner = make_pipeline();
+        auto* wrapped = new TimestampedPipeline(
+            std::unique_ptr<libfreenect2::PacketPipeline>(raw_inner),
+            &dev->color_clock_sync,
+            &dev->depth_clock_sync
+        );
+        dev->pipeline = wrapped;
+        dev->ts_pipeline = wrapped;
         dev->f2_dev = dev->freenect2.openDevice(dev->serial_str, dev->pipeline);
         if (dev->f2_dev) {
             break;
         }
         dev->pipeline = nullptr; // openDevice deletes pipeline on failure
+        dev->ts_pipeline = nullptr;
         if (attempt < 2) {
             std::this_thread::sleep_for(std::chrono::milliseconds(900));
         }
@@ -1290,6 +1462,12 @@ KV2_API int kv2_start(Kv2Device* dev, char* err_buf, size_t err_cap) {
     if (!dev) return -1;
     if (dev->running.load()) return 0;
 
+    dev->color_clock_sync.reset();
+    dev->depth_clock_sync.reset();
+    if (dev->ts_pipeline) {
+        dev->ts_pipeline->reset_taps();
+    }
+
     bool want_rgb = (dev->cfg.stream_flags & (KV2_STREAM_COLOR | KV2_STREAM_REGISTERED_COLOR)) != 0;
     bool want_depth = (dev->cfg.stream_flags & (KV2_STREAM_DEPTH | KV2_STREAM_IR | KV2_STREAM_BODY | KV2_STREAM_REGISTERED_COLOR)) != 0;
     if (!dev->f2_dev->startStreams(want_rgb, want_depth)) {
@@ -1328,7 +1506,10 @@ KV2_API int kv2_start(Kv2Device* dev, char* err_buf, size_t err_cap) {
 
 KV2_API void kv2_stop(Kv2Device* dev) {
     if (!dev) return;
-    if (!dev->running.exchange(false)) return;
+    {
+        std::lock_guard<std::mutex> lk(dev->pool_mtx);
+        if (!dev->running.exchange(false)) return;
+    }
 
     dev->skel_cv.notify_all();
     dev->consumer_cv.notify_all();
@@ -1354,9 +1535,10 @@ KV2_API void kv2_close(Kv2Device* dev) {
     dev->registration.reset();
     dev->listener.reset();
     if (dev->f2_dev) {
-        delete dev->f2_dev; // Also deletes dev->pipeline owned by Freenect2DeviceImpl
+        delete dev->f2_dev; // Also deletes dev->pipeline (TimestampedPipeline) owned by Freenect2DeviceImpl
         dev->f2_dev = nullptr;
         dev->pipeline = nullptr;
+        dev->ts_pipeline = nullptr;
     }
     delete dev;
 }

@@ -67,6 +67,12 @@ class TrackingState(IntEnum):
     TRACKED = 2
 
 
+class ExposureAnchor(IntEnum):
+    MID = 0
+    START = 1
+    END = 2
+
+
 class JointType(IntEnum):
     SPINE_BASE = 0
     SPINE_MID = 1
@@ -108,6 +114,13 @@ KV2_STREAM_BODY_INDEX = int(StreamFlags.BODY_INDEX)
 KV2_STREAM_REGISTERED_COLOR = int(StreamFlags.REGISTERED_COLOR)
 KV2_STREAM_DEFAULT = int(StreamFlags.DEFAULT)
 KV2_STREAM_ALL = int(StreamFlags.ALL)
+
+KV2_EXPOSURE_ANCHOR_MID = int(ExposureAnchor.MID)
+KV2_EXPOSURE_ANCHOR_START = int(ExposureAnchor.START)
+KV2_EXPOSURE_ANCHOR_END = int(ExposureAnchor.END)
+
+KV2_CLOCK_SYNC_COLOR = 0x01
+KV2_CLOCK_SYNC_DEPTH = 0x02
 
 JOINT_NAMES: Tuple[str, ...] = (
     "SpineBase", "SpineMid", "Neck", "Head",
@@ -184,6 +197,12 @@ class _CKv2FrameView(Structure):
         ("bodies", _CKv2Body * KV2_MAX_BODIES),
         ("_slot_id", c_int32),
         ("_reserved", c_int32),
+        ("rgb_capture_timestamp_sec", c_double),
+        ("depth_capture_timestamp_sec", c_double),
+        ("color_exposure_ms", c_float),
+        ("color_raw_timestamp_ticks", c_uint32),
+        ("depth_raw_timestamp_ticks", c_uint32),
+        ("clock_sync_locked", c_uint32),
     ]
 
 
@@ -197,6 +216,8 @@ class _CKv2Config(Structure):
         ("wine_binary", c_char_p),
         ("wineprefix", c_char_p),
         ("mirror_skeleton", c_int32),
+        ("exposure_anchor", c_int32),
+        ("rgb_latency_offset_sec", c_double),
     ]
 
 
@@ -378,14 +399,27 @@ class BodyData:
 class FrameGuard:
     """RAII zero-copy view into a C++ pinned FrameSlot; release via `with` block or `.release()`."""
 
-    def __init__(self, lib: ctypes.CDLL, dev_ptr: c_void_p, view: _CKv2FrameView) -> None:
+    def __init__(
+        self,
+        lib: ctypes.CDLL,
+        dev_ptr: c_void_p,
+        view: _CKv2FrameView,
+        _owner: Optional["KinectV2Sensor"] = None,
+    ) -> None:
         self._lib = lib
         self._dev = dev_ptr
         self._view = view
+        self._owner = _owner
         self._released = False
 
         self.frame_seq: int = int(view.frame_seq)
         self.timestamp_sec: float = float(view.timestamp_sec)
+        self.rgb_capture_timestamp_sec: float = float(view.rgb_capture_timestamp_sec)
+        self.depth_capture_timestamp_sec: float = float(view.depth_capture_timestamp_sec)
+        self.color_exposure_ms: float = float(view.color_exposure_ms)
+        self.color_raw_timestamp_ticks: int = int(view.color_raw_timestamp_ticks)
+        self.depth_raw_timestamp_ticks: int = int(view.depth_raw_timestamp_ticks)
+        self.clock_sync_locked: int = int(view.clock_sync_locked)
         self.sensor_fps: float = float(view.sensor_fps)
         self.skeleton_fps: float = float(view.skeleton_fps)
         self.skeleton_infer_ms: float = float(view.skeleton_infer_ms)
@@ -423,6 +457,8 @@ class FrameGuard:
     def _require_open(self) -> None:
         if self._released:
             raise RuntimeError("FrameGuard has already been released")
+        if self._owner is not None and not self._owner._dev:
+            raise RuntimeError("KinectV2Sensor has been closed")
 
     @property
     def color_bgrx(self) -> Optional[np.ndarray]:
@@ -479,9 +515,13 @@ class FrameGuard:
         return arr
 
     def release(self) -> None:
-        if not self._released and self._dev:
-            self._lib.kv2_release_frame(self._dev, byref(self._view))
-            self._released = True
+        if self._released:
+            return
+        self._released = True
+        dev = self._dev
+        self._dev = None
+        if dev and (self._owner is None or self._owner._dev):
+            self._lib.kv2_release_frame(dev, byref(self._view))
 
     def __enter__(self) -> "FrameGuard":
         return self
@@ -507,6 +547,8 @@ class KinectV2Sensor:
         wine_binary: Optional[str] = None,
         wineprefix: Optional[os.PathLike | str] = None,
         lib_path: Optional[os.PathLike | str] = None,
+        exposure_anchor: int = KV2_EXPOSURE_ANCHOR_MID,
+        rgb_latency_offset_sec: float = 0.0,
     ) -> None:
         self._lib = _load_sdk_lib(lib_path, dll_dir=dll_dir)
         cfg = _CKv2Config()
@@ -525,6 +567,8 @@ class KinectV2Sensor:
         cfg.wine_binary = self._wine_b
         cfg.wineprefix = self._prefix_b
         cfg.mirror_skeleton = 1 if mirror_skeleton else 0
+        cfg.exposure_anchor = int(exposure_anchor)
+        cfg.rgb_latency_offset_sec = float(rgb_latency_offset_sec)
 
         err = ctypes.create_string_buffer(512)
         self._dev = self._lib.kv2_open(byref(cfg), err, len(err))
@@ -541,6 +585,7 @@ class KinectV2Sensor:
         return self._lib.kv2_get_pipeline_name(self._dev).decode("utf-8", "replace")
 
     def start(self) -> None:
+        self._last_seq = 0
         err = ctypes.create_string_buffer(512)
         if self._lib.kv2_start(self._dev, err, len(err)) != 0:
             raise RuntimeError(f"kv2_start failed: {err.value.decode('utf-8', 'replace')}")
@@ -588,7 +633,7 @@ class KinectV2Sensor:
         rc = self._lib.kv2_wait_frame(self._dev, c_uint64(self._last_seq), c_int32(timeout_ms), byref(v))
         if rc == 1:
             self._last_seq = int(v.frame_seq)
-            return FrameGuard(self._lib, self._dev, v)
+            return FrameGuard(self._lib, self._dev, v, _owner=self)
         if rc == 0:
             return None
         raise RuntimeError("kv2_wait_frame failed (stream stopped)")
@@ -598,7 +643,7 @@ class KinectV2Sensor:
         rc = self._lib.kv2_get_latest_frame(self._dev, byref(v))
         if rc == 1:
             self._last_seq = int(v.frame_seq)
-            return FrameGuard(self._lib, self._dev, v)
+            return FrameGuard(self._lib, self._dev, v, _owner=self)
         return None
 
     def project_camera_to_depth(self, xyz_m: Tuple[float, float, float]) -> Tuple[float, float]:

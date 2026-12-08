@@ -56,6 +56,13 @@ Unprojected or invalid joints (`tracking_state == 0`) have UV coordinates set to
 | `1` | `KV2_TRACKING_INFERRED` | `TrackingState.INFERRED` | Joint position is kinematically inferred (occluded) |
 | `2` | `KV2_TRACKING_TRACKED` | `TrackingState.TRACKED` | Joint is directly observed with high confidence |
 
+### 2.4 `Kv2ExposureAnchor` / `kinectv2_sdk.ExposureAnchor`
+| Value | C Enum | Python Enum | Meaning |
+| :---: | :--- | :--- | :--- |
+| `0` | `KV2_EXPOSURE_ANCHOR_MID` | `ExposureAnchor.MID` | Optical mid-exposure (default: subtracts `0.5 * color_exposure_ms`) |
+| `1` | `KV2_EXPOSURE_ANCHOR_START` | `ExposureAnchor.START` | Optical exposure start (subtracts `1.0 * color_exposure_ms`) |
+| `2` | `KV2_EXPOSURE_ANCHOR_END` | `ExposureAnchor.END` | Optical exposure end (subtracts `0.0 * color_exposure_ms`) |
+
 ---
 
 ## 3. Core Data Structures (C/C++ vs. Python)
@@ -66,7 +73,13 @@ Returned by `kv2_wait_frame()` / `sensor.wait_frame()`. Image pointers/arrays ar
 | Field | C Type | Python Type / Shape (`dtype`) | Description |
 | :--- | :--- | :--- | :--- |
 | `frame_seq` | `uint64_t` | `int` | Monotonically increasing frame sequence number (`>= 1`) |
-| `timestamp_sec` | `double` | `float` | Steady monotonic clock timestamp in seconds |
+| `timestamp_sec` | `double` | `float` | Host monotonic clock timestamp at multi-stream frame acquire (seconds, kept for compatibility) |
+| `rgb_capture_timestamp_sec` | `double` | `float` | Host wall-clock Unix epoch (`CLOCK_REALTIME` / `time.time()`) at true RGB optical capture (default: center-row mid-exposure), or `0.0` if Color disabled |
+| `depth_capture_timestamp_sec` | `double` | `float` | Host wall-clock Unix epoch (`CLOCK_REALTIME`) at Depth/IR capture midpoint, or `0.0` if Depth/IR disabled |
+| `color_exposure_ms` | `float` | `float` | Per-frame RGB shutter exposure integration duration reported by sensor (ms), or `0.0` |
+| `color_raw_timestamp_ticks` | `uint32_t` | `int` | Raw Kinect v2 RGB hardware clock counter (`0.125 ms` per tick) |
+| `depth_raw_timestamp_ticks` | `uint32_t` | `int` | Raw Kinect v2 Depth/IR hardware clock counter (`0.125 ms` per tick) |
+| `clock_sync_locked` | `uint32_t` | `int` | Bitmask of synchronized streams (`0x1` = RGB synced, `0x2` = Depth synced) |
 | `sensor_fps` | `float` | `float` | Rolling 30-frame sensor capture rate (Hz) |
 | `skeleton_fps` | `float` | `float` | Rolling 30-frame skeleton inference rate (Hz) |
 | `skeleton_infer_ms` | `float` | `float` | GPU + IPC inference latency for this frame (ms) |

@@ -53,6 +53,15 @@ typedef enum Kv2TrackingState {
     KV2_TRACKING_TRACKED     = 2
 } Kv2TrackingState;
 
+typedef enum Kv2ExposureAnchor {
+    KV2_EXPOSURE_ANCHOR_MID   = 0, /* Optical mid-exposure (default: subtracts 0.5 * color_exposure_ms) */
+    KV2_EXPOSURE_ANCHOR_START = 1, /* Optical exposure start (subtracts 1.0 * color_exposure_ms) */
+    KV2_EXPOSURE_ANCHOR_END   = 2  /* Optical exposure end (subtracts 0.0 * color_exposure_ms) */
+} Kv2ExposureAnchor;
+
+#define KV2_CLOCK_SYNC_COLOR  0x01u
+#define KV2_CLOCK_SYNC_DEPTH  0x02u
+
 typedef enum Kv2JointType {
     KV2_JOINT_SPINE_BASE     = 0,
     KV2_JOINT_SPINE_MID      = 1,
@@ -134,17 +143,37 @@ typedef struct Kv2FrameView {
     /* Internal pin token — do not modify */
     int32_t         _slot_id;
     int32_t         _reserved;
+
+    /* Host-synchronized capture timestamps & sensor clock metadata (appended, ABI-compatible prefix):
+     * - timestamp_sec above retains its original host monotonic frame-acquire semantics.
+     * - rgb_capture_timestamp_sec: Host wall-clock Unix epoch seconds (CLOCK_REALTIME / time.time())
+     *   at the true RGB optical capture point (default: center-row mid-exposure), or 0.0 if Color disabled.
+     * - depth_capture_timestamp_sec: Host wall-clock Unix epoch seconds at Depth/IR capture midpoint,
+     *   or 0.0 if Depth/IR disabled.
+     * - color_exposure_ms: Per-frame RGB shutter integration time reported by sensor (ms), or 0.0f.
+     * - color_raw_timestamp_ticks: Raw Kinect v2 RGB hardware clock counter (0.125 ms per tick).
+     * - depth_raw_timestamp_ticks: Raw Kinect v2 Depth/IR hardware clock counter (0.125 ms per tick).
+     * - clock_sync_locked: Bitmask of KV2_CLOCK_SYNC_COLOR (0x1) | KV2_CLOCK_SYNC_DEPTH (0x2).
+     */
+    double          rgb_capture_timestamp_sec;
+    double          depth_capture_timestamp_sec;
+    float           color_exposure_ms;
+    uint32_t        color_raw_timestamp_ticks;
+    uint32_t        depth_raw_timestamp_ticks;
+    uint32_t        clock_sync_locked;
 } Kv2FrameView;
 
 typedef struct Kv2Config {
-    const char* serial;         /* NULL = open first available Kinect v2 */
-    int32_t     pipeline;       /* Kv2PipelineType (default: KV2_PIPELINE_AUTO) */
-    uint32_t    stream_flags;   /* Bitmask of Kv2StreamFlags (default: KV2_STREAM_DEFAULT) */
-    const char* worker_exe;     /* NULL = auto-locate staged vvtechs_worker.exe */
-    const char* dll_dir;        /* NULL = same directory as worker_exe */
-    const char* wine_binary;    /* Linux: NULL = auto-locate wine64; Windows: unused (pass NULL) */
-    const char* wineprefix;     /* Linux: NULL = $HOME/.wine-kinectv2; Windows: unused (pass NULL) */
-    int32_t     mirror_skeleton;/* 0 = native selfie alignment (recommended), 1 = horizontal flip */
+    const char* serial;                /* NULL = open first available Kinect v2 */
+    int32_t     pipeline;              /* Kv2PipelineType (default: KV2_PIPELINE_AUTO) */
+    uint32_t    stream_flags;          /* Bitmask of Kv2StreamFlags (default: KV2_STREAM_DEFAULT) */
+    const char* worker_exe;            /* NULL = auto-locate staged vvtechs_worker.exe */
+    const char* dll_dir;               /* NULL = same directory as worker_exe */
+    const char* wine_binary;           /* Linux: NULL = auto-locate wine64; Windows: unused (pass NULL) */
+    const char* wineprefix;            /* Linux: NULL = $HOME/.wine-kinectv2; Windows: unused (pass NULL) */
+    int32_t     mirror_skeleton;       /* 0 = native selfie alignment (recommended), 1 = horizontal flip */
+    int32_t     exposure_anchor;       /* Kv2ExposureAnchor (default 0 = KV2_EXPOSURE_ANCHOR_MID) */
+    double      rgb_latency_offset_sec;/* Extra optical calibration offset (seconds) added to rgb_capture_timestamp_sec (default 0.0) */
 } Kv2Config;
 
 typedef struct Kv2Device Kv2Device;

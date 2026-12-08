@@ -56,6 +56,13 @@
 | `1` | `KV2_TRACKING_INFERRED` | `TrackingState.INFERRED` | 關節受遮擋，位置由運動學推算 |
 | `2` | `KV2_TRACKING_TRACKED` | `TrackingState.TRACKED` | 關節直接可見且高信心度追蹤 |
 
+### 2.4 彩色快門曝光基準點 `Kv2ExposureAnchor` / `kinectv2_sdk.ExposureAnchor`
+| 數值 | C 列舉名稱 | Python 列舉 | 意義 |
+| :---: | :--- | :--- | :--- |
+| `0` | `KV2_EXPOSURE_ANCHOR_MID` | `ExposureAnchor.MID` | 曝光中心時刻（預設：回推 `0.5 * color_exposure_ms`） |
+| `1` | `KV2_EXPOSURE_ANCHOR_START` | `ExposureAnchor.START` | 曝光開始時刻（回推 `1.0 * color_exposure_ms`） |
+| `2` | `KV2_EXPOSURE_ANCHOR_END` | `ExposureAnchor.END` | 曝光結束時刻（回推 `0.0 * color_exposure_ms`） |
+
 ---
 
 ## 3. 核心資料結構對照（C/C++ 與 Python）
@@ -66,7 +73,13 @@
 | 欄位名稱 | C 型別 | Python 型別與形狀（`dtype`） | 說明 |
 | :--- | :--- | :--- | :--- |
 | `frame_seq` | `uint64_t` | `int` | 單調遞增之幀序號（自 `1` 起算） |
-| `timestamp_sec` | `double` | `float` | 單調時鐘時間戳記（秒） |
+| `timestamp_sec` | `double` | `float` | 主機單調時鐘幀接收完成時間戳記（秒，保留向下相容） |
+| `rgb_capture_timestamp_sec` | `double` | `float` | 同步至主機真實日曆時間之 RGB 拍攝時間戳記（Unix Epoch 秒，同 `time.time()`，預設對應畫面中心行曝光中心；未啟用彩色串流時為 `0.0`） |
+| `depth_capture_timestamp_sec` | `double` | `float` | 同步至主機真實日曆時間之深度／紅外線擷取中心時間戳記（Unix Epoch 秒；未啟用時為 `0.0`） |
+| `color_exposure_ms` | `float` | `float` | 感測器硬體回報之當幀 RGB 真實快門曝光時長（毫秒） |
+| `color_raw_timestamp_ticks` | `uint32_t` | `int` | Kinect v2 硬體原始 RGB 時鐘計數（每跳 `0.125 毫秒`） |
+| `depth_raw_timestamp_ticks` | `uint32_t` | `int` | Kinect v2 硬體原始深度／紅外線時鐘計數（每跳 `0.125 毫秒`） |
+| `clock_sync_locked` | `uint32_t` | `int` | 時鐘同步狀態位元遮罩（`0x1` = RGB 已鎖定，`0x2` = 深度已鎖定） |
 | `sensor_fps` | `float` | `float` | 近 30 幀感測器擷取幀率（Hz） |
 | `skeleton_fps` | `float` | `float` | 近 30 幀骨架推論幀率（Hz） |
 | `skeleton_infer_ms` | `float` | `float` | 該幀骨架 GPU + IPC 推論耗時（毫秒） |
