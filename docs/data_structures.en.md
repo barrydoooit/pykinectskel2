@@ -13,6 +13,7 @@ All 3D joint positions and deprojected points are expressed in **meters (`float3
 - **`+X` (meters)**: Horizontal axis pointing right in the default `libfreenect2` selfie view (`mirror_skeleton = 0`), matching the subject's anatomical right on positive `X` when `mirror_skeleton = 1`, or aligned directly with column index `u` (`0..511`) when `mirror_skeleton = 0`.
 - **`+Y` (meters)**: Vertical axis pointing **up** (against gravity).
 - **`+Z` (meters)**: Optical depth axis pointing **forward** out of the sensor (`> 0` in front of the lens; native Kinect v2 skeleton tracking operates over `1.45 m .. 3.8 m`, and frames `1..15` after startup or `reset_skeleton()` initialize the internal background model).
+- **Upside-down mount (`rotate_180 = 1` / `rotate_180=True`)**: When enabled in `Kv2Config` / `KinectV2Sensor`, all output image planes (`color_bgrx`, `depth_mm`, `ir`, `registered_bgrx`, `undistorted_depth_mm`, `body_index`), 3D skeletons (`+Y` pointing up in the room), 2D joint projections, intrinsics (`kv2_get_intrinsics`), and projection utilities (`kv2_project_*` / `kv2_deproject_*` / `kv2_map_depth_to_color`) are automatically uprighted by 180 degrees.
 
 ### 1.2 Joint Orientations (`quat` / `joint_orientations`)
 - Unit quaternion **`(x, y, z, w)`** (`float32`) representing bone orientation along the kinematic hierarchy in Camera Space, identical to Microsoft `JointOrientation.Orientation`. Root or leaf joints without defined twist return `(0, 0, 0, 0)`.

@@ -25,6 +25,7 @@
 
 #include "kinectv2_sdk.h"
 #include "clock_sync.hpp"
+#include "orientation.hpp"
 
 #include <libfreenect2/frame_listener_impl.h>
 #include <libfreenect2/led_settings.h>
@@ -546,55 +547,84 @@ struct Kv2Device {
         f2_dev->setLedStatus(led1);
     }
 
+    bool rotate_180_enabled() const {
+        return kv2::orientation::is_rotated_180(cfg.rotate_180);
+    }
+
+    Kv2IrIntrinsics raw_ir_intrinsics() const {
+        Kv2IrIntrinsics ir{};
+        ir.fx = ir_params.fx;
+        ir.fy = ir_params.fy;
+        ir.cx = ir_params.cx;
+        ir.cy = ir_params.cy;
+        ir.k1 = ir_params.k1;
+        ir.k2 = ir_params.k2;
+        ir.k3 = ir_params.k3;
+        ir.p1 = ir_params.p1;
+        ir.p2 = ir_params.p2;
+        return ir;
+    }
+
+    kv2::orientation::ColorExtrinsicsParams raw_color_extrinsics() const {
+        kv2::orientation::ColorExtrinsicsParams c{};
+        c.fx = color_params.fx;
+        c.fy = color_params.fy;
+        c.cx = color_params.cx;
+        c.cy = color_params.cy;
+        c.shift_d = color_params.shift_d;
+        c.shift_m = color_params.shift_m;
+        c.mx_x3y0 = color_params.mx_x3y0;
+        c.mx_x0y3 = color_params.mx_x0y3;
+        c.mx_x2y1 = color_params.mx_x2y1;
+        c.mx_x1y2 = color_params.mx_x1y2;
+        c.mx_x2y0 = color_params.mx_x2y0;
+        c.mx_x0y2 = color_params.mx_x0y2;
+        c.mx_x1y1 = color_params.mx_x1y1;
+        c.mx_x1y0 = color_params.mx_x1y0;
+        c.mx_x0y1 = color_params.mx_x0y1;
+        c.mx_x0y0 = color_params.mx_x0y0;
+        c.my_x3y0 = color_params.my_x3y0;
+        c.my_x0y3 = color_params.my_x0y3;
+        c.my_x2y1 = color_params.my_x2y1;
+        c.my_x1y2 = color_params.my_x1y2;
+        c.my_x2y0 = color_params.my_x2y0;
+        c.my_x0y2 = color_params.my_x0y2;
+        c.my_x1y1 = color_params.my_x1y1;
+        c.my_x1y0 = color_params.my_x1y0;
+        c.my_x0y1 = color_params.my_x0y1;
+        c.my_x0y0 = color_params.my_x0y0;
+        return c;
+    }
+
     void project_to_depth(const float xyz[3], float out_uv[2]) const {
-        if (!has_calib || xyz[2] <= 1e-4f) {
+        if (!has_calib) {
             out_uv[0] = -1e6f;
             out_uv[1] = -1e6f;
             return;
         }
-        float sign_x = cfg.mirror_skeleton ? -1.0f : 1.0f;
-        float nx = (sign_x * xyz[0]) / xyz[2];
-        float ny = (-xyz[1]) / xyz[2];
-        float r2 = nx * nx + ny * ny;
-        float dxdy2 = 2.0f * nx * ny;
-        float kr = 1.0f + ((ir_params.k3 * r2 + ir_params.k2) * r2 + ir_params.k1) * r2;
-        out_uv[0] = ir_params.fx * (nx * kr + ir_params.p2 * (r2 + 2.0f * nx * nx) + ir_params.p1 * dxdy2) + ir_params.cx;
-        out_uv[1] = ir_params.fy * (ny * kr + ir_params.p1 * (r2 + 2.0f * ny * ny) + ir_params.p2 * dxdy2) + ir_params.cy;
+        kv2::orientation::project_camera_to_depth(
+            raw_ir_intrinsics(),
+            rotate_180_enabled(),
+            cfg.mirror_skeleton != 0,
+            xyz,
+            out_uv
+        );
     }
 
     void project_to_color(const float xyz[3], float out_uv[2]) const {
-        if (!has_calib || xyz[2] <= 1e-4f) {
+        if (!has_calib) {
             out_uv[0] = -1e6f;
             out_uv[1] = -1e6f;
             return;
         }
-        constexpr float depth_q = 0.01f;
-        constexpr float color_q = 0.002199f;
-        float sign_x = cfg.mirror_skeleton ? -1.0f : 1.0f;
-        float nx = (sign_x * xyz[0]) / xyz[2];
-        float ny = (-xyz[1]) / xyz[2];
-        float ux = nx * ir_params.fx + ir_params.cx;
-        float uy = ny * ir_params.fy + ir_params.cy;
-
-        float mx = (ux - ir_params.cx) * depth_q;
-        float my = (uy - ir_params.cy) * depth_q;
-
-        float wx =
-            (mx * mx * mx * color_params.mx_x3y0) + (my * my * my * color_params.mx_x0y3) +
-            (mx * mx * my * color_params.mx_x2y1) + (my * my * mx * color_params.mx_x1y2) +
-            (mx * mx * color_params.mx_x2y0) + (my * my * color_params.mx_x0y2) + (mx * my * color_params.mx_x1y1) +
-            (mx * color_params.mx_x1y0) + (my * color_params.mx_x0y1) + (color_params.mx_x0y0);
-
-        float wy =
-            (mx * mx * mx * color_params.my_x3y0) + (my * my * my * color_params.my_x0y3) +
-            (mx * mx * my * color_params.my_x2y1) + (my * my * mx * color_params.my_x1y2) +
-            (mx * mx * color_params.my_x2y0) + (my * my * color_params.my_x0y2) + (mx * my * color_params.my_x1y1) +
-            (mx * color_params.my_x1y0) + (my * color_params.my_x0y1) + (color_params.my_x0y0);
-
-        float dz_mm = xyz[2] * 1000.0f;
-        float rx = (wx / (color_params.fx * color_q)) - (color_params.shift_m / color_params.shift_d) + (color_params.shift_m / dz_mm);
-        out_uv[0] = rx * color_params.fx + color_params.cx;
-        out_uv[1] = (wy / color_q) + color_params.cy;
+        kv2::orientation::project_camera_to_color(
+            raw_ir_intrinsics(),
+            raw_color_extrinsics(),
+            rotate_180_enabled(),
+            cfg.mirror_skeleton != 0,
+            xyz,
+            out_uv
+        );
     }
 
     bool worker_pipes_ready() const {
@@ -806,8 +836,14 @@ struct Kv2Device {
             WireIntrinsics wi{};
             wi.fx = ir_params.fx;
             wi.fy = ir_params.fy;
-            wi.cx = cfg.mirror_skeleton ? (511.0f - ir_params.cx) : ir_params.cx;
-            wi.cy = ir_params.cy;
+            kv2::orientation::worker_principal_point(
+                ir_params.cx,
+                ir_params.cy,
+                rotate_180_enabled(),
+                cfg.mirror_skeleton != 0,
+                wi.cx,
+                wi.cy
+            );
             wi.k1 = ir_params.k1;
             wi.k2 = ir_params.k2;
             wi.k3 = ir_params.k3;
@@ -912,6 +948,7 @@ struct Kv2Device {
         const bool want_reg   = (cfg.stream_flags & KV2_STREAM_REGISTERED_COLOR) != 0;
         const bool want_body  = (cfg.stream_flags & KV2_STREAM_BODY) != 0;
         const bool mirror     = cfg.mirror_skeleton != 0;
+        const bool rot180     = rotate_180_enabled();
 
         while (running.load(std::memory_order_relaxed)) {
             if (!listener->waitForNewFrame(frames, 1000)) {
@@ -985,53 +1022,50 @@ struct Kv2Device {
             }
 
             if (f_depth && f_depth->data) {
-                const float* src = reinterpret_cast<const float*>(f_depth->data);
-                uint16_t* dst = slot.depth_mm.data();
-                if (!mirror) {
-                    for (size_t i = 0; i < kDepthCount; ++i) {
-                        float v = src[i];
-                        dst[i] = (v > 0.0f && v < 65535.0f) ? (uint16_t)(v + 0.5f) : 0u;
-                    }
-                } else {
-                    for (int r = 0; r < KV2_DEPTH_HEIGHT; ++r) {
-                        const float* srow = src + r * KV2_DEPTH_WIDTH;
-                        uint16_t* drow = dst + r * KV2_DEPTH_WIDTH;
-                        for (int c = 0; c < KV2_DEPTH_WIDTH; ++c) {
-                            float v = srow[KV2_DEPTH_WIDTH - 1 - c];
-                            drow[c] = (v > 0.0f && v < 65535.0f) ? (uint16_t)(v + 0.5f) : 0u;
-                        }
-                    }
-                }
+                kv2::orientation::convert_float_depth_to_u16(
+                    reinterpret_cast<const float*>(f_depth->data),
+                    slot.depth_mm.data(),
+                    KV2_DEPTH_WIDTH,
+                    KV2_DEPTH_HEIGHT,
+                    rot180,
+                    mirror
+                );
             }
 
             if (f_ir && f_ir->data) {
-                const float* src = reinterpret_cast<const float*>(f_ir->data);
-                uint16_t* dst = slot.ir.data();
-                if (!mirror) {
-                    for (size_t i = 0; i < kDepthCount; ++i) {
-                        float v = src[i];
-                        dst[i] = (v > 0.0f) ? ((v >= 65535.0f) ? 65535u : (uint16_t)(v + 0.5f)) : 0u;
-                    }
-                } else {
-                    for (int r = 0; r < KV2_DEPTH_HEIGHT; ++r) {
-                        const float* srow = src + r * KV2_DEPTH_WIDTH;
-                        uint16_t* drow = dst + r * KV2_DEPTH_WIDTH;
-                        for (int c = 0; c < KV2_DEPTH_WIDTH; ++c) {
-                            float v = srow[KV2_DEPTH_WIDTH - 1 - c];
-                            drow[c] = (v > 0.0f) ? ((v >= 65535.0f) ? 65535u : (uint16_t)(v + 0.5f)) : 0u;
-                        }
-                    }
-                }
+                kv2::orientation::convert_float_ir_to_u16(
+                    reinterpret_cast<const float*>(f_ir->data),
+                    slot.ir.data(),
+                    KV2_DEPTH_WIDTH,
+                    KV2_DEPTH_HEIGHT,
+                    rot180,
+                    mirror
+                );
             }
 
             if (want_color && f_color && f_color->data) {
-                memcpy(slot.color_bgrx.data(), f_color->data, kColorBytes);
+                kv2::orientation::copy_bgrx_frame(
+                    f_color->data,
+                    slot.color_bgrx.data(),
+                    static_cast<size_t>(KV2_COLOR_WIDTH) * KV2_COLOR_HEIGHT,
+                    rot180
+                );
             }
 
             if (want_reg && reg_enabled_atomic.load(std::memory_order_relaxed) && registration && f_color && f_depth) {
                 registration->apply(f_color, f_depth, &undistorted, &registered, true);
-                memcpy(slot.registered_bgrx.data(), registered.data, kRegBytes);
-                memcpy(slot.undistorted_mm.data(), undistorted.data, kDepthCount * sizeof(float));
+                kv2::orientation::copy_bgrx_frame(
+                    registered.data,
+                    slot.registered_bgrx.data(),
+                    kDepthCount,
+                    rot180
+                );
+                kv2::orientation::copy_f32_frame(
+                    reinterpret_cast<const float*>(undistorted.data),
+                    slot.undistorted_mm.data(),
+                    kDepthCount,
+                    rot180
+                );
             }
 
             listener->release(frames);
@@ -1241,6 +1275,8 @@ KV2_API void kv2_default_config(Kv2Config* out_cfg) {
     out_cfg->mirror_skeleton = 0;
     out_cfg->exposure_anchor = KV2_EXPOSURE_ANCHOR_MID;
     out_cfg->rgb_latency_offset_sec = 0.0;
+    out_cfg->rotate_180 = 0;
+    out_cfg->_reserved_cfg = 0;
 }
 
 KV2_API Kv2Device* kv2_open(const Kv2Config* user_cfg, char* err_buf, size_t err_cap) {
@@ -1264,6 +1300,8 @@ KV2_API Kv2Device* kv2_open(const Kv2Config* user_cfg, char* err_buf, size_t err
         if (!std::isfinite(dev->cfg.rgb_latency_offset_sec)) {
             dev->cfg.rgb_latency_offset_sec = 0.0;
         }
+        dev->cfg.rotate_180 = dev->cfg.rotate_180 ? 1 : 0;
+        dev->cfg._reserved_cfg = 0;
     } else {
         kv2_default_config(&dev->cfg);
     }
@@ -1624,22 +1662,22 @@ KV2_API const char* kv2_get_pipeline_name(const Kv2Device* dev) {
 
 KV2_API void kv2_get_intrinsics(const Kv2Device* dev, Kv2IrIntrinsics* out_ir, Kv2ColorIntrinsics* out_color) {
     if (!dev) return;
+    if (!dev->has_calib) {
+        if (out_ir) memset(out_ir, 0, sizeof(*out_ir));
+        if (out_color) memset(out_color, 0, sizeof(*out_color));
+        return;
+    }
+    const bool rot180 = dev->rotate_180_enabled();
     if (out_ir) {
-        out_ir->fx = dev->ir_params.fx;
-        out_ir->fy = dev->ir_params.fy;
-        out_ir->cx = dev->ir_params.cx;
-        out_ir->cy = dev->ir_params.cy;
-        out_ir->k1 = dev->ir_params.k1;
-        out_ir->k2 = dev->ir_params.k2;
-        out_ir->k3 = dev->ir_params.k3;
-        out_ir->p1 = dev->ir_params.p1;
-        out_ir->p2 = dev->ir_params.p2;
+        *out_ir = kv2::orientation::orient_ir_intrinsics(dev->raw_ir_intrinsics(), rot180);
     }
     if (out_color) {
-        out_color->fx = dev->color_params.fx;
-        out_color->fy = dev->color_params.fy;
-        out_color->cx = dev->color_params.cx;
-        out_color->cy = dev->color_params.cy;
+        Kv2ColorIntrinsics raw_col{};
+        raw_col.fx = dev->color_params.fx;
+        raw_col.fy = dev->color_params.fy;
+        raw_col.cx = dev->color_params.cx;
+        raw_col.cy = dev->color_params.cy;
+        *out_color = kv2::orientation::orient_color_intrinsics(raw_col, rot180);
     }
 }
 
@@ -1655,36 +1693,29 @@ KV2_API void kv2_project_camera_to_color(const Kv2Device* dev, const float pos_x
 
 KV2_API int kv2_deproject_depth_to_camera(const Kv2Device* dev, int dx, int dy, float depth_mm, float out_xyz[3]) {
     if (!dev || !dev->has_calib || !out_xyz || depth_mm <= 1.0f) return -1;
-    int col = dev->cfg.mirror_skeleton ? (KV2_DEPTH_WIDTH - 1 - dx) : dx;
-    float xd = ((float)col - dev->ir_params.cx) / dev->ir_params.fx;
-    float yd = ((float)dy - dev->ir_params.cy) / dev->ir_params.fy;
-    float nx = xd, ny = yd;
-    for (int it = 0; it < 5; ++it) {
-        float r2 = nx * nx + ny * ny;
-        float dxdy2 = 2.0f * nx * ny;
-        float kr = 1.0f + ((dev->ir_params.k3 * r2 + dev->ir_params.k2) * r2 + dev->ir_params.k1) * r2;
-        float tx = dev->ir_params.p2 * (r2 + 2.0f * nx * nx) + dev->ir_params.p1 * dxdy2;
-        float ty = dev->ir_params.p1 * (r2 + 2.0f * ny * ny) + dev->ir_params.p2 * dxdy2;
-        if (fabsf(kr) > 1e-6f) {
-            nx = (xd - tx) / kr;
-            ny = (yd - ty) / kr;
-        }
-    }
-    float z_m = depth_mm * 0.001f;
-    float sign_x = dev->cfg.mirror_skeleton ? -1.0f : 1.0f;
-    out_xyz[0] = sign_x * nx * z_m;
-    out_xyz[1] = -ny * z_m;
-    out_xyz[2] = z_m;
-    return 0;
+    return kv2::orientation::deproject_depth_to_camera(
+        dev->raw_ir_intrinsics(),
+        dev->rotate_180_enabled(),
+        dev->cfg.mirror_skeleton != 0,
+        dx,
+        dy,
+        depth_mm,
+        out_xyz
+    );
 }
 
 KV2_API int kv2_map_depth_to_color(const Kv2Device* dev, int dx, int dy, float depth_mm, float out_color_uv[2]) {
-    float xyz[3];
-    if (kv2_deproject_depth_to_camera(dev, dx, dy, depth_mm, xyz) != 0) {
-        return -1;
-    }
-    dev->project_to_color(xyz, out_color_uv);
-    return 0;
+    if (!dev || !dev->has_calib || !out_color_uv) return -1;
+    return kv2::orientation::map_depth_to_color(
+        dev->raw_ir_intrinsics(),
+        dev->raw_color_extrinsics(),
+        dev->rotate_180_enabled(),
+        dev->cfg.mirror_skeleton != 0,
+        dx,
+        dy,
+        depth_mm,
+        out_color_uv
+    );
 }
 
 KV2_API const char* kv2_joint_name(int joint_index) {

@@ -48,10 +48,12 @@ def test_public_exports_and_abi() -> None:
     # Exact C/Python struct ABI size & offset parity against include/kinectv2_sdk.h
     assert ctypes.sizeof(_CKv2Joint) == 48
     assert ctypes.sizeof(_CKv2Body) == 16 + 25 * 48
-    assert ctypes.sizeof(_CKv2Config) == 64
+    assert ctypes.sizeof(_CKv2Config) == 72
     assert _CKv2Config.mirror_skeleton.offset == 48
     assert _CKv2Config.exposure_anchor.offset == 52
     assert _CKv2Config.rgb_latency_offset_sec.offset == 56
+    assert _CKv2Config.rotate_180.offset == 64
+    assert _CKv2Config._reserved_cfg.offset == 68
 
     assert ctypes.sizeof(_CKv2FrameView) == 7456
     assert _CKv2FrameView._slot_id.offset == 7416
@@ -71,12 +73,16 @@ def test_public_exports_and_abi() -> None:
     cfg.mirror_skeleton = 1
     cfg.exposure_anchor = 99
     cfg.rgb_latency_offset_sec = 12.345
+    cfg.rotate_180 = 1
+    cfg._reserved_cfg = 77
     lib.kv2_default_config(ctypes.byref(cfg))
     assert cfg.pipeline == kv2.KV2_PIPELINE_AUTO
     assert cfg.stream_flags == kv2.KV2_STREAM_DEFAULT
     assert cfg.mirror_skeleton == 0
     assert cfg.exposure_anchor == kv2.KV2_EXPOSURE_ANCHOR_MID
     assert cfg.rgb_latency_offset_sec == 0.0
+    assert cfg.rotate_180 == 0
+    assert cfg._reserved_cfg == 0
 
     lib.kv2_joint_name.argtypes = [ctypes.c_int]
     lib.kv2_joint_name.restype = ctypes.c_char_p
@@ -91,6 +97,8 @@ def test_frame_guard_and_sensor_signature() -> None:
     assert sig.parameters["exposure_anchor"].default == kv2.KV2_EXPOSURE_ANCHOR_MID
     assert "rgb_latency_offset_sec" in sig.parameters
     assert sig.parameters["rgb_latency_offset_sec"].default == 0.0
+    assert "rotate_180" in sig.parameters
+    assert sig.parameters["rotate_180"].default is False
 
     view = _CKv2FrameView()
     view.frame_seq = 42

@@ -218,6 +218,8 @@ class _CKv2Config(Structure):
         ("mirror_skeleton", c_int32),
         ("exposure_anchor", c_int32),
         ("rgb_latency_offset_sec", c_double),
+        ("rotate_180", c_int32),
+        ("_reserved_cfg", c_int32),
     ]
 
 
@@ -549,6 +551,7 @@ class KinectV2Sensor:
         lib_path: Optional[os.PathLike | str] = None,
         exposure_anchor: int = KV2_EXPOSURE_ANCHOR_MID,
         rgb_latency_offset_sec: float = 0.0,
+        rotate_180: bool = False,
     ) -> None:
         self._lib = _load_sdk_lib(lib_path, dll_dir=dll_dir)
         cfg = _CKv2Config()
@@ -569,6 +572,8 @@ class KinectV2Sensor:
         cfg.mirror_skeleton = 1 if mirror_skeleton else 0
         cfg.exposure_anchor = int(exposure_anchor)
         cfg.rgb_latency_offset_sec = float(rgb_latency_offset_sec)
+        cfg.rotate_180 = 1 if rotate_180 else 0
+        cfg._reserved_cfg = 0
 
         err = ctypes.create_string_buffer(512)
         self._dev = self._lib.kv2_open(byref(cfg), err, len(err))

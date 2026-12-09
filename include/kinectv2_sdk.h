@@ -174,6 +174,8 @@ typedef struct Kv2Config {
     int32_t     mirror_skeleton;       /* 0 = native selfie alignment (recommended), 1 = horizontal flip */
     int32_t     exposure_anchor;       /* Kv2ExposureAnchor (default 0 = KV2_EXPOSURE_ANCHOR_MID) */
     double      rgb_latency_offset_sec;/* Extra optical calibration offset (seconds) added to rgb_capture_timestamp_sec (default 0.0) */
+    int32_t     rotate_180;            /* 0 = upright mount (default), 1 = 180-deg rotated (upside-down mount) */
+    int32_t     _reserved_cfg;         /* Reserved alignment slot — set to 0 */
 } Kv2Config;
 
 typedef struct Kv2Device Kv2Device;

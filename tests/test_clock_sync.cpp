@@ -43,10 +43,12 @@ void test_abi_layout() {
     static_assert(offsetof(Kv2Config, mirror_skeleton) == 48, "Kv2Config prefix offset changed");
     static_assert(offsetof(Kv2Config, exposure_anchor) == 52, "Kv2Config exposure_anchor offset");
     static_assert(offsetof(Kv2Config, rgb_latency_offset_sec) == 56, "Kv2Config rgb_latency_offset_sec offset");
-    static_assert(sizeof(Kv2Config) == 64, "Kv2Config size mismatch");
+    static_assert(offsetof(Kv2Config, rotate_180) == 64, "Kv2Config rotate_180 offset");
+    static_assert(offsetof(Kv2Config, _reserved_cfg) == 68, "Kv2Config _reserved_cfg offset");
+    static_assert(sizeof(Kv2Config) == 72, "Kv2Config size mismatch");
 
     CHECK(sizeof(Kv2FrameView) == 7456);
-    CHECK(sizeof(Kv2Config) == 64);
+    CHECK(sizeof(Kv2Config) == 72);
 }
 
 void test_jitter_rejection_and_lock() {

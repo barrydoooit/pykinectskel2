@@ -57,6 +57,7 @@ set(SDK_RPATH "${FREENECT2_ROOT}/lib;/usr/local/cuda-12.6/lib64;/usr/local/cuda/
 add_library(kinectv2_sdk SHARED
     src/kinectv2_sdk.cpp
     src/clock_sync.hpp
+    src/orientation.hpp
 )
 target_compile_definitions(kinectv2_sdk PRIVATE KV2_SDK_EXPORTS)
 target_include_directories(kinectv2_sdk
@@ -177,4 +178,19 @@ if(KV2_BUILD_TESTS)
     endif()
     target_link_libraries(test_clock_sync PRIVATE Threads::Threads)
     add_test(NAME test_clock_sync COMMAND test_clock_sync)
+
+    add_executable(test_orientation
+        tests/test_orientation.cpp
+    )
+    target_include_directories(test_orientation PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    if(MSVC)
+        target_compile_options(test_orientation PRIVATE /O2 /W3 /EHsc /utf-8)
+    else()
+        target_compile_options(test_orientation PRIVATE -O2 -Wall -Wextra)
+    endif()
+    target_link_libraries(test_orientation PRIVATE Threads::Threads)
+    add_test(NAME test_orientation COMMAND test_orientation)
 endif()

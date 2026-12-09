@@ -13,6 +13,7 @@
 - **`+X`（公尺）**：水平軸，在預設自拍鏡像模式（`mirror_skeleton = 0`）下指向畫面右側（與像素行座標 `u = 0..511` 同向）。
 - **`+Y`（公尺）**：垂直軸，指向**正上方**（與重力方向相反）。
 - **`+Z`（公尺）**：光軸深度方向，指向鏡頭**正前方**（有效原生骨架追蹤距離為 `1.45 m .. 3.8 m`；啟動或呼叫 `reset_skeleton()` 後的前 `1..15` 幀為內部背景模型初始化期）。
+- **倒裝旋轉模式（`rotate_180 = 1` / `rotate_180=True`）**：於 `Kv2Config` 或 `KinectV2Sensor` 開啟後，所有輸出影像平面（`color_bgrx`、`depth_mm`、`ir`、`registered_bgrx`、`undistorted_depth_mm`、`body_index`）、3D 骨架（`+Y` 仍指向真實空間正上方）、2D 關節投影、相機內參（`kv2_get_intrinsics`）及投影／反投影工具函式皆自動完成 180° 扶正轉換。
 
 ### 1.2 關節旋轉四元數（`quat` / `joint_orientations`）
 - 單位四元數 **`(x, y, z, w)`**（`float32`），表示骨骼沿運動學父子鏈在相機座標系下的朝向，與微軟官方 SDK `JointOrientation.Orientation` 完全一致；無扭轉定義之末端關節回傳 `(0, 0, 0, 0)`。
