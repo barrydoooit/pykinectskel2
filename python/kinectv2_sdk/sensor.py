@@ -35,6 +35,9 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
+from .assets_contract import default_bundle_subdir_name, default_runtime_root
+from .runtime_assets import bundle_has_ms_assets, ensure_ms_runtime_assets, find_assets_zip
+
 KV2_COLOR_WIDTH = 1920
 KV2_COLOR_HEIGHT = 1080
 KV2_DEPTH_WIDTH = 512
@@ -238,11 +241,15 @@ def _register_win32_dll_dirs(resolved_lib: str, dll_dir: Optional[os.PathLike | 
         if sibling_fn2.is_dir():
             candidates.append(sibling_fn2)
 
+    rt_root = default_runtime_root()
+    candidates.append(rt_root / "bin")
+    candidates.append(rt_root / "freenect2" / "bin")
+
     local_appdata = os.environ.get("LOCALAPPDATA")
     if local_appdata:
-        rt_root = Path(local_appdata) / "kinectv2-runtime"
-        candidates.append(rt_root / "bin")
-        candidates.append(rt_root / "freenect2" / "bin")
+        la_root = Path(local_appdata) / "kinectv2-runtime"
+        candidates.append(la_root / "bin")
+        candidates.append(la_root / "freenect2" / "bin")
 
     fn2_env = os.environ.get("FREENECT2_ROOT")
     if fn2_env:
@@ -270,10 +277,12 @@ def _resolve_lib_path(lib_path: Optional[os.PathLike | str]) -> str:
         return str(Path(env_lib).expanduser().resolve())
 
     repo_root = Path(__file__).resolve().parents[2]
+    rt_root = default_runtime_root()
     if sys.platform == "win32":
         win_candidates = [
             repo_root / "bin" / "kinectv2_sdk.dll",
             repo_root / "lib" / "kinectv2_sdk.dll",
+            rt_root / "bin" / "kinectv2_sdk.dll",
         ]
         local_appdata = os.environ.get("LOCALAPPDATA")
         if local_appdata:
@@ -284,16 +293,19 @@ def _resolve_lib_path(lib_path: Optional[os.PathLike | str]) -> str:
         sys_lib = ctypes.util.find_library("kinectv2_sdk")
         if sys_lib:
             return sys_lib
-        if local_appdata and (Path(local_appdata) / "kinectv2-runtime").exists():
-            return str(Path(local_appdata) / "kinectv2-runtime" / "bin" / "kinectv2_sdk.dll")
+        if rt_root.exists():
+            return str(rt_root / "bin" / "kinectv2_sdk.dll")
         return str(repo_root / "bin" / "kinectv2_sdk.dll")
 
     local_candidate = repo_root / "lib" / "libkinectv2_sdk.so"
     if local_candidate.is_file():
         return str(local_candidate)
-    runtime_candidate = Path.home() / ".local" / "share" / "kinectv2-runtime" / "lib" / "libkinectv2_sdk.so"
+    runtime_candidate = rt_root / "lib" / "libkinectv2_sdk.so"
     if runtime_candidate.is_file():
         return str(runtime_candidate)
+    home_runtime_candidate = Path.home() / ".local" / "share" / "kinectv2-runtime" / "lib" / "libkinectv2_sdk.so"
+    if home_runtime_candidate.is_file():
+        return str(home_runtime_candidate)
     sys_lib = ctypes.util.find_library("kinectv2_sdk")
     if sys_lib:
         return sys_lib
@@ -552,13 +564,25 @@ class KinectV2Sensor:
         exposure_anchor: int = KV2_EXPOSURE_ANCHOR_MID,
         rgb_latency_offset_sec: float = 0.0,
         rotate_180: bool = False,
+        assets_zip: Optional[os.PathLike | str] = None,
+        auto_unpack_assets: bool = True,
     ) -> None:
-        self._lib = _load_sdk_lib(lib_path, dll_dir=dll_dir)
+        resolved_worker = worker_exe
+        resolved_dll_dir = dll_dir
+        if bool(int(stream_flags) & KV2_STREAM_BODY):
+            resolved_worker, resolved_dll_dir = self._prepare_body_assets(
+                worker_exe=worker_exe,
+                dll_dir=dll_dir,
+                assets_zip=assets_zip,
+                auto_unpack_assets=auto_unpack_assets,
+            )
+
+        self._lib = _load_sdk_lib(lib_path, dll_dir=resolved_dll_dir)
         cfg = _CKv2Config()
         self._lib.kv2_default_config(byref(cfg))
         self._serial_b = serial.encode("utf-8") if serial else None
-        self._worker_b = str(worker_exe).encode("utf-8") if worker_exe else None
-        self._dlldir_b = str(dll_dir).encode("utf-8") if dll_dir else None
+        self._worker_b = str(resolved_worker).encode("utf-8") if resolved_worker else None
+        self._dlldir_b = str(resolved_dll_dir).encode("utf-8") if resolved_dll_dir else None
         self._wine_b = wine_binary.encode("utf-8") if wine_binary else None
         self._prefix_b = str(wineprefix).encode("utf-8") if wineprefix else None
 
@@ -580,6 +604,63 @@ class KinectV2Sensor:
         if not self._dev:
             raise RuntimeError(f"kv2_open failed: {err.value.decode('utf-8', 'replace')}")
         self._last_seq: int = 0
+
+    @staticmethod
+    def _prepare_body_assets(
+        *,
+        worker_exe: Optional[os.PathLike | str],
+        dll_dir: Optional[os.PathLike | str],
+        assets_zip: Optional[os.PathLike | str],
+        auto_unpack_assets: bool,
+    ) -> Tuple[Optional[os.PathLike | str], Optional[os.PathLike | str]]:
+        repo_root = Path(__file__).resolve().parents[2]
+        rt_root = default_runtime_root()
+        subdir = default_bundle_subdir_name()
+        alt_subdir = "kinectv2_linux_bundle" if subdir == "kinectv2_windows_bundle" else "kinectv2_windows_bundle"
+
+        resolved_worker = worker_exe
+        resolved_dll_dir = dll_dir
+        env_worker = os.environ.get("KV2_WORKER_EXE")
+
+        if resolved_worker is None and not env_worker:
+            for cand_dir in (
+                repo_root / "dist" / subdir,
+                repo_root / "dist" / alt_subdir,
+                rt_root / "dist" / subdir,
+                rt_root / "dist" / alt_subdir,
+            ):
+                cand_worker = cand_dir / "vvtechs_worker.exe"
+                if cand_worker.is_file():
+                    resolved_worker = cand_worker.resolve()
+                    break
+
+        if not auto_unpack_assets:
+            return resolved_worker, resolved_dll_dir
+
+        if resolved_dll_dir is not None:
+            asset_target = Path(resolved_dll_dir).expanduser().resolve()
+        elif resolved_worker is not None:
+            asset_target = Path(resolved_worker).expanduser().resolve().parent
+        elif env_worker:
+            asset_target = Path(env_worker).expanduser().resolve().parent
+        elif (repo_root / "dist").is_dir():
+            asset_target = (repo_root / "dist" / subdir).resolve()
+        else:
+            asset_target = (rt_root / "dist" / subdir).resolve()
+
+        if not bundle_has_ms_assets(asset_target):
+            has_zip = assets_zip is not None or find_assets_zip(repo_root=repo_root, runtime_root=rt_root) is not None
+            if has_zip or (asset_target / "vvtechs_worker.exe").is_file():
+                res = ensure_ms_runtime_assets(
+                    asset_target,
+                    assets_zip=assets_zip,
+                    repo_root=repo_root,
+                    runtime_root=rt_root,
+                )
+                if resolved_dll_dir is None:
+                    resolved_dll_dir = res.bundle_dir
+
+        return resolved_worker, resolved_dll_dir
 
     @property
     def serial(self) -> str:

@@ -6,6 +6,30 @@ Registered RGB-D, BodyIndex segmentation masks, and 25-joint 3D skeletons matchi
 official Microsoft Kinect for Windows v2 SDK.
 """
 
+from .assets_contract import (
+    ENV_ASSETS_ZIP,
+    ENV_RUNTIME_ROOT,
+    MS_RUNTIME_ZIP_NAME,
+    OPTIONAL_CRT_ASSET_NAMES,
+    REQUIRED_KINECT_ASSET_NAMES,
+    default_bundle_subdir_name,
+    default_runtime_root,
+)
+from .runtime_assets import (
+    AssetFileRecord,
+    AssetVerificationError,
+    EnsureResult,
+    InstallerExtractionError,
+    PackResult,
+    RuntimeAssetError,
+    VerifyResult,
+    bundle_has_ms_assets,
+    ensure_ms_runtime_assets,
+    find_assets_zip,
+    pack_ms_runtime_zip,
+    unpack_ms_runtime_zip,
+    verify_ms_runtime_zip,
+)
 from .sensor import (
     BONE_CONNECTIONS,
     JOINT_NAMES,
@@ -91,4 +115,24 @@ __all__ = [
     "KinectV2BodyTracker",
     "TrackedBody",
     "BodyFrameResult",
+    "MS_RUNTIME_ZIP_NAME",
+    "ENV_ASSETS_ZIP",
+    "ENV_RUNTIME_ROOT",
+    "REQUIRED_KINECT_ASSET_NAMES",
+    "OPTIONAL_CRT_ASSET_NAMES",
+    "default_runtime_root",
+    "default_bundle_subdir_name",
+    "RuntimeAssetError",
+    "AssetVerificationError",
+    "InstallerExtractionError",
+    "AssetFileRecord",
+    "PackResult",
+    "VerifyResult",
+    "EnsureResult",
+    "pack_ms_runtime_zip",
+    "verify_ms_runtime_zip",
+    "unpack_ms_runtime_zip",
+    "ensure_ms_runtime_assets",
+    "find_assets_zip",
+    "bundle_has_ms_assets",
 ]

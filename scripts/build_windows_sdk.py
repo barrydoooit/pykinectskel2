@@ -20,15 +20,38 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import importlib.util
 import os
 import shutil
 import subprocess
 import sys
+import types
 from pathlib import Path
 from typing import Iterable, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-windows-gnu"
+
+
+def _load_runtime_modules():
+    pkg_dir = REPO_ROOT / "python" / "kinectv2_sdk"
+    if "kinectv2_sdk" not in sys.modules:
+        pkg = types.ModuleType("kinectv2_sdk")
+        pkg.__path__ = [str(pkg_dir)]
+        sys.modules["kinectv2_sdk"] = pkg
+    for mod_name in ("assets_contract", "runtime_assets"):
+        full = f"kinectv2_sdk.{mod_name}"
+        if full not in sys.modules:
+            spec = importlib.util.spec_from_file_location(full, pkg_dir / f"{mod_name}.py")
+            if spec is None or spec.loader is None:
+                raise ImportError(f"Unable to load {full} from {pkg_dir}")
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[full] = mod
+            spec.loader.exec_module(mod)
+    return sys.modules["kinectv2_sdk.assets_contract"], sys.modules["kinectv2_sdk.runtime_assets"]
+
+
+_AC, _RA = _load_runtime_modules()
 
 OPENCL_12_EXPORTS = [
     "clGetPlatformIDs",
@@ -123,6 +146,9 @@ OPENCL_12_EXPORTS = [
 
 
 def default_runtime_root() -> Path:
+    env_rt = os.environ.get(_AC.ENV_RUNTIME_ROOT)
+    if env_rt:
+        return Path(env_rt).expanduser()
     if os.name == "nt":
         la = os.environ.get("LOCALAPPDATA")
         if la:
@@ -596,7 +622,17 @@ def build_freenect2(
     return out_dll
 
 
-def build_worker_and_stage_bundles(zig: Path, runtime_root: Path, extra_bundle_src: Optional[Path]) -> None:
+def build_worker_and_stage_bundles(
+    zig: Path,
+    runtime_root: Path,
+    extra_bundle_src: Optional[Path],
+    *,
+    assets_zip: Optional[Path] = None,
+    from_installer: Optional[Path] = None,
+    download_installer: bool = False,
+    allow_unverified: bool = False,
+    require_assets: bool = False,
+) -> bool:
     print("[4/5] Building vvtechs_worker.exe + k4wcll.dll and staging bundles...")
     out_bin = (REPO_ROOT / "bin") if os.name == "nt" else (runtime_root / "bin")
     out_bin.mkdir(parents=True, exist_ok=True)
@@ -621,9 +657,55 @@ def build_worker_and_stage_bundles(zig: Path, runtime_root: Path, extra_bundle_s
         ]
     )
 
-    search_dirs = []
+    target_bundles = [
+        runtime_root / "dist" / "kinectv2_windows_bundle",
+        runtime_root / "dist" / "kinectv2_linux_bundle",
+    ]
+    if os.name == "nt":
+        target_bundles.extend(
+            [
+                REPO_ROOT / "dist" / "kinectv2_windows_bundle",
+                REPO_ROOT / "dist" / "kinectv2_linux_bundle",
+            ]
+        )
+
+    for bdir in target_bundles:
+        bdir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(worker_out, bdir / "vvtechs_worker.exe")
+        shutil.copy2(k4wcll_out, bdir / "k4wcll.dll")
+
+    resolved_zip: Optional[Path] = None
+    if assets_zip is not None:
+        resolved_zip = assets_zip.expanduser().resolve()
+    elif from_installer is not None:
+        zip_target = REPO_ROOT / "dist" / _AC.MS_RUNTIME_ZIP_NAME
+        print(f"      Extracting Microsoft SDK assets from {from_installer}...")
+        _RA.pack_ms_runtime_zip(
+            zip_target,
+            installer_exe=from_installer,
+            repo_root=REPO_ROOT,
+            runtime_root=runtime_root,
+            allow_unverified=allow_unverified,
+            verify_installer=not allow_unverified,
+        )
+        resolved_zip = zip_target
+    else:
+        resolved_zip = _RA.find_assets_zip(repo_root=REPO_ROOT, runtime_root=runtime_root)
+
+    if resolved_zip is not None:
+        print(f"      Verifying and unpacking proprietary runtime archive: {resolved_zip}")
+        for bdir in target_bundles:
+            _RA.unpack_ms_runtime_zip(resolved_zip, bdir, allow_unverified=allow_unverified)
+        if os.name == "nt":
+            repo_zip_cache = (REPO_ROOT / "dist" / _AC.MS_RUNTIME_ZIP_NAME).resolve()
+            repo_zip_cache.parent.mkdir(parents=True, exist_ok=True)
+            if resolved_zip.resolve() != repo_zip_cache:
+                shutil.copy2(resolved_zip, repo_zip_cache)
+        return True
+
+    search_dirs: List[Path] = []
     if extra_bundle_src:
-        search_dirs.append(extra_bundle_src)
+        search_dirs.append(extra_bundle_src.expanduser())
     if os.name == "nt":
         search_dirs.append(Path(r"C:\Windows\System32\Kinect"))
     search_dirs.extend(
@@ -638,50 +720,69 @@ def build_worker_and_stage_bundles(zig: Path, runtime_root: Path, extra_bundle_s
 
     model_src: Optional[Path] = None
     for cand in search_dirs:
-        if (cand / "vvtechs.dll").is_file():
+        if _RA.bundle_has_ms_assets(cand):
             model_src = cand.resolve()
             break
 
-    if model_src is None:
-        print("      Note: vvtechs.dll not found locally; compiled worker + stub into bin/ only.")
-        return
-
-    req_assets = [
-        "vvtechs.dll",
-        "exemplardb.xmplr",
-        "FernsModel.bin",
-        "HeadPosition.mshdf",
-        "LSVMGripReleaseRight.gbd",
-    ]
-    opt_crt = ["msvcr110.dll", "msvcp110.dll"]
-    target_bundles = [
-        runtime_root / "dist" / "kinectv2_windows_bundle",
-        runtime_root / "dist" / "kinectv2_linux_bundle",
-    ]
-    if os.name == "nt":
-        target_bundles.extend(
-            [
-                REPO_ROOT / "dist" / "kinectv2_windows_bundle",
-                REPO_ROOT / "dist" / "kinectv2_linux_bundle",
-            ]
+    if model_src is None and download_installer:
+        cache_dir = runtime_root / "downloads"
+        inst_path = _RA.download_official_ms_installer(
+            cache_dir / _AC.OFFICIAL_MS_SDK_INSTALLER_NAME,
+            verify=not allow_unverified,
         )
-    for bdir in target_bundles:
-        bdir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(worker_out, bdir / "vvtechs_worker.exe")
-        shutil.copy2(k4wcll_out, bdir / "k4wcll.dll")
-        for asset in req_assets:
-            s = model_src / asset
-            d = bdir / asset
-            if s.is_file() and s.resolve() != d.resolve():
-                shutil.copy2(s, d)
-        for crt in opt_crt:
-            sys_crt = Path(r"C:\Windows\System32") / crt if os.name == "nt" else None
-            alt_crt = model_src / crt
-            d = bdir / crt
-            if sys_crt and sys_crt.is_file():
-                shutil.copy2(sys_crt, d)
-            elif alt_crt.is_file() and alt_crt.resolve() != d.resolve():
-                shutil.copy2(alt_crt, d)
+        zip_target = REPO_ROOT / "dist" / _AC.MS_RUNTIME_ZIP_NAME
+        _RA.pack_ms_runtime_zip(
+            zip_target,
+            installer_exe=inst_path,
+            repo_root=REPO_ROOT,
+            runtime_root=runtime_root,
+            allow_unverified=allow_unverified,
+            verify_installer=not allow_unverified,
+        )
+        for bdir in target_bundles:
+            _RA.unpack_ms_runtime_zip(zip_target, bdir, allow_unverified=allow_unverified)
+        return True
+
+    if model_src is None:
+        msg = (
+            "Microsoft Kinect v2 proprietary runtime files (vvtechs.dll + models) were not found "
+            f"locally and {_AC.MS_RUNTIME_ZIP_NAME} was not found. "
+            "Pass --assets-zip, --from-installer, or --download-installer."
+        )
+        if require_assets:
+            raise FileNotFoundError(msg)
+        print(f"      Note: {msg}")
+        print("      Compiled vvtechs_worker.exe + k4wcll.dll into bundles only.")
+        return False
+
+    crt_dir = Path(r"C:\Windows\System32") if os.name == "nt" else None
+    found_assets, _, _ = _RA.locate_source_assets(
+        source_dir=model_src,
+        crt_dir=crt_dir,
+        repo_root=REPO_ROOT,
+        runtime_root=runtime_root,
+    )
+    for spec in _AC.MS_RUNTIME_ASSET_SPECS:
+        src = found_assets.get(spec.name)
+        if src is None:
+            continue
+        _RA.validate_asset_file(src, spec, allow_unverified=allow_unverified)
+        for bdir in target_bundles:
+            dst = bdir / spec.name
+            if src.resolve() != dst.resolve():
+                shutil.copy2(src, dst)
+    if os.name == "nt":
+        repo_zip_cache = REPO_ROOT / "dist" / _AC.MS_RUNTIME_ZIP_NAME
+        if not repo_zip_cache.is_file():
+            _RA.pack_ms_runtime_zip(
+                repo_zip_cache,
+                source_dir=target_bundles[0],
+                crt_dir=crt_dir,
+                repo_root=REPO_ROOT,
+                runtime_root=runtime_root,
+                allow_unverified=allow_unverified,
+            )
+    return True
 
 
 def build_kinectv2_sdk_dll(zig: Path, runtime_root: Path, deps_dir: Path, fn2_install: Path) -> Path:
@@ -751,7 +852,33 @@ def main() -> int:
     parser.add_argument("--runtime-root", type=Path, default=default_runtime_root())
     parser.add_argument("--zig", type=str, default=None, help="Optional explicit path to zig binary")
     parser.add_argument("--bundle-src", type=Path, default=None, help="Optional existing bundle directory")
+    parser.add_argument(
+        "--assets-zip",
+        type=Path,
+        default=None,
+        help=f"Path to verified {_AC.MS_RUNTIME_ZIP_NAME} archive",
+    )
+    parser.add_argument(
+        "--from-installer",
+        type=Path,
+        default=None,
+        help=f"Path to official {_AC.OFFICIAL_MS_SDK_INSTALLER_NAME} (extracts & packs zip automatically)",
+    )
+    parser.add_argument(
+        "--download-installer",
+        action="store_true",
+        help=f"Download official {_AC.OFFICIAL_MS_SDK_INSTALLER_NAME} if local assets/zip are absent (default on Windows)",
+    )
+    parser.add_argument(
+        "--no-download-installer",
+        "--offline",
+        dest="no_download_installer",
+        action="store_true",
+        help=f"Do not auto-download {_AC.OFFICIAL_MS_SDK_INSTALLER_NAME} when local assets/zip are absent",
+    )
     parser.add_argument("--no-opencl", action="store_true", help="Build freenect2.dll without OpenCL support")
+    parser.add_argument("--allow-unverified", action="store_true", help="Allow non-reference asset hashes (PE64 still enforced)")
+    parser.add_argument("--require-assets", action="store_true", help="Fail if Microsoft Kinect v2 proprietary assets cannot be staged")
     args = parser.parse_args()
 
     zig = find_zig(args.zig)
@@ -767,7 +894,21 @@ def main() -> int:
     build_libusb(zig, src_root, deps_dir, obj_root)
     build_turbojpeg(zig, src_root, deps_dir, obj_root)
     build_freenect2(zig, src_root, deps_dir, fn2_install, obj_root, enable_opencl=not args.no_opencl)
-    build_worker_and_stage_bundles(zig, rt_root, args.bundle_src)
+    auto_download = (
+        False
+        if args.no_download_installer
+        else (args.download_installer or os.name == "nt")
+    )
+    assets_staged = build_worker_and_stage_bundles(
+        zig,
+        rt_root,
+        args.bundle_src,
+        assets_zip=args.assets_zip,
+        from_installer=args.from_installer,
+        download_installer=auto_download,
+        allow_unverified=args.allow_unverified,
+        require_assets=args.require_assets,
+    )
     staged_dll = build_kinectv2_sdk_dll(zig, rt_root, deps_dir, fn2_install)
 
     print("")
@@ -776,6 +917,7 @@ def main() -> int:
     print(f"  SDK DLL      : {staged_dll}")
     print(f"  freenect2 DLL: {fn2_install / 'bin' / 'freenect2.dll'}")
     print(f"  Worker bundle: {rt_root / 'dist' / 'kinectv2_windows_bundle' / 'vvtechs_worker.exe'}")
+    print(f"  MS SDK assets: {'staged' if assets_staged else 'not staged (provide dist/kinectv2_ms_runtime_v2.0_1409.zip)'}")
     return 0
 
 

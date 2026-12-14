@@ -14,12 +14,21 @@ dependencies = [
     "numpy>=1.22",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+]
+windows-build = [
+    "ziglang",
+]
+
 [project.urls]
 Homepage = "https://github.com/barrydoooit/pykinectskel2"
 Repository = "https://github.com/barrydoooit/pykinectskel2.git"
 
 [project.scripts]
 kinectv2-demo = "kinectv2_sdk.cli:run_demo"
+kinectv2-assets = "kinectv2_sdk.runtime_assets:main"
 
 [tool.setuptools]
 package-dir = {"" = "python"}

@@ -799,7 +799,6 @@ struct Kv2Device {
             }
             setenv("WINEDEBUG", "-all", 0);
             setenv("DXVK_LOG_LEVEL", "none", 0);
-            setenv("DXVK_FILTER_DEVICE_NAME", "NVIDIA", 0);
             setenv("WINEDLLOVERRIDES", "wineusb.sys,winebus.sys=d;d3d11,dxgi,msvcr110,msvcp110,k4wcll=n,b", 1);
             if (!wineprefix_path.empty()) {
                 setenv("WINEPREFIX", wineprefix_path.c_str(), 1);
@@ -1315,7 +1314,14 @@ KV2_API Kv2Device* kv2_open(const Kv2Config* user_cfg, char* err_buf, size_t err
         dev->worker_exe_path = canonical_path(getenv("KV2_WORKER_EXE"));
     } else {
         std::vector<std::string> candidates;
+        const char* env_rt = getenv("KINECTV2_RUNTIME_ROOT");
 #ifdef _WIN32
+        if (env_rt && env_rt[0]) {
+            std::string rt(env_rt);
+            candidates.push_back(rt + "\\dist\\kinectv2_windows_bundle\\vvtechs_worker.exe");
+            candidates.push_back(rt + "\\dist\\kinectv2_linux_bundle\\vvtechs_worker.exe");
+            candidates.push_back(rt + "\\bundle\\vvtechs_worker.exe");
+        }
         const char* local_appdata = getenv("LOCALAPPDATA");
         if (local_appdata && local_appdata[0]) {
             std::string rt = std::string(local_appdata) + "\\kinectv2-runtime";
@@ -1332,6 +1338,10 @@ KV2_API Kv2Device* kv2_open(const Kv2Config* user_cfg, char* err_buf, size_t err
 #else
         const char* home = getenv("HOME");
         std::string home_dir = home ? home : "/root";
+        if (env_rt && env_rt[0]) {
+            std::string rt(env_rt);
+            candidates.push_back(rt + "/dist/kinectv2_linux_bundle/vvtechs_worker.exe");
+        }
         candidates.push_back(repo_guess + "/dist/kinectv2_linux_bundle/vvtechs_worker.exe");
         candidates.push_back(lib_dir + "/../dist/kinectv2_linux_bundle/vvtechs_worker.exe");
         candidates.push_back(home_dir + "/.local/share/kinectv2-runtime/dist/kinectv2_linux_bundle/vvtechs_worker.exe");
@@ -1352,18 +1362,51 @@ KV2_API Kv2Device* kv2_open(const Kv2Config* user_cfg, char* err_buf, size_t err
     }
 
 #ifndef _WIN32
+    auto find_in_path = [](const char* exe_name) -> std::string {
+        const char* path_env = getenv("PATH");
+        if (!path_env || !*path_env) return "";
+        std::string paths(path_env);
+        size_t start = 0;
+        while (start <= paths.size()) {
+            size_t sep = paths.find(':', start);
+            std::string dir = (sep == std::string::npos)
+                ? paths.substr(start)
+                : paths.substr(start, sep - start);
+            if (!dir.empty()) {
+                std::string cand = dir + "/" + exe_name;
+                if (access(cand.c_str(), X_OK) == 0) {
+                    return cand;
+                }
+            }
+            if (sep == std::string::npos) break;
+            start = sep + 1;
+        }
+        return "";
+    };
+
     const char* home = getenv("HOME");
     std::string home_dir = home ? home : "/root";
     if (dev->cfg.wine_binary && dev->cfg.wine_binary[0]) {
         dev->wine_bin_path = dev->cfg.wine_binary;
-    } else if (file_exists(home_dir + "/.local/bin/wine64")) {
+    } else if (access((home_dir + "/.local/bin/wine64").c_str(), X_OK) == 0) {
         dev->wine_bin_path = home_dir + "/.local/bin/wine64";
     } else {
-        dev->wine_bin_path = "wine64";
+        std::string w64 = find_in_path("wine64");
+        if (!w64.empty()) {
+            dev->wine_bin_path = w64;
+        } else if (access((home_dir + "/.local/bin/wine").c_str(), X_OK) == 0) {
+            dev->wine_bin_path = home_dir + "/.local/bin/wine";
+        } else {
+            std::string w = find_in_path("wine");
+            dev->wine_bin_path = w.empty() ? "wine64" : w;
+        }
     }
 
+    const char* env_wineprefix = getenv("WINEPREFIX");
     if (dev->cfg.wineprefix && dev->cfg.wineprefix[0]) {
         dev->wineprefix_path = dev->cfg.wineprefix;
+    } else if (env_wineprefix && env_wineprefix[0]) {
+        dev->wineprefix_path = env_wineprefix;
     } else if (file_exists(home_dir + "/.wine-kinectv2")) {
         dev->wineprefix_path = home_dir + "/.wine-kinectv2";
     }

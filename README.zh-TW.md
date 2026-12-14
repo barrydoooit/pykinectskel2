@@ -4,28 +4,68 @@
 
 面向 **Microsoft Kinect v2** 的低消耗 Linux 原生 C/C++17 與零拷貝 Python 開發套件，提供穩定 **30.0 FPS** 的 `1920x1080` RGB、`512x424` 毫米級深度圖、紅外線圖、對齊彩色深度圖（Registered RGB-D）、`BodyIndex` 人體遮罩，以及**與 Windows 官方 SDK v2.0_1409 完全一致的 25 關節 3D 骨架（誤差 `< 1 mm`，單幀 GPU 推論約 `1.6 ms`）**。
 
+- **自包含一鍵安裝與執行時期打包教學**：[English](docs/self_contained_setup.en.md) | [繁體中文](docs/self_contained_setup.zh-TW.md) | [简体中文](docs/self_contained_setup.zh-CN.md)
 - **資料結構與座標系說明文件**：[English](docs/data_structures.en.md) | [繁體中文](docs/data_structures.zh-TW.md) | [简体中文](docs/data_structures.zh-CN.md)
+
+---
+
+## 一鍵自包含安裝（Linux 與 Windows）
+
+微軟專屬的 Kinect SDK v2.0_1409 檔案受 `.gitignore` 排除，只需打包成單一跨平台壓縮檔 `dist/kinectv2_ms_runtime_v2.0_1409.zip`（內建 SHA-256 與 PE64 標頭驗證，執行時期按需自動解壓）。
+
+### 1. 產生 `dist/kinectv2_ms_runtime_v2.0_1409.zip`（僅需一次）
+
+```bash
+# 方式 A（在已安裝 Kinect SDK v2.0_1409 的 Windows 主機上）：
+python scripts/pack_ms_runtime_zip.py
+
+# 方式 B（Linux 或 Windows，直接從官方 KinectSDK-v2.0_1409-Setup.exe 提取）：
+python3 scripts/pack_ms_runtime_zip.py --from-installer /path/to/KinectSDK-v2.0_1409-Setup.exe
+
+# 方式 C（Linux 或 Windows，自動下載微軟官方安裝檔並提取打包）：
+python3 scripts/pack_ms_runtime_zip.py --download-installer
+```
+
+### 2. 單指令完成全套安裝
+
+- **Linux x86_64**（自動處理系統依賴、USB udev 規則、含修補檔的 `libfreenect2`、PE64 宿主編譯、微軟資產驗證解壓；若本地尚未放置 `.zip` 會自動從微軟官方安裝檔下載提取、設定 Wine64 + DXVK、編譯 C++ SDK 與視覺化工具、建立 `.venv` 及離線驗證）：
+  ```bash
+  ./install.sh
+  # 若為離線環境或指定外部 zip 路徑：
+  # ./install.sh --assets-zip /path/to/kinectv2_ms_runtime_v2.0_1409.zip --offline
+  ```
+- **Windows x64**（無須 Visual Studio / MSVC；若本地無 `.zip` 或未安裝微軟 SDK 會自動下載官方安裝檔提取，建置 `kinectv2_sdk.dll`、`freenect2.dll`、宿主執行包、`.venv` 並執行驗證）：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_sdk.ps1
+  # 選用離線／指定 zip 參數：-AssetsZip .\dist\kinectv2_ms_runtime_v2.0_1409.zip -NoDownloadInstaller
+  ```
+
+完整參數、環境變數（`KINECTV2_ASSETS_ZIP`、`KINECTV2_RUNTIME_ROOT`）與 `kinectv2-assets` 指令說明請參閱 [docs/self_contained_setup.zh-TW.md](docs/self_contained_setup.zh-TW.md)。
 
 ---
 
 ## 專案目錄結構
 
 ```text
-├── CMakeLists.txt                   # 頂層 CMake 建置腳本（編譯動態庫、視覺化工具與 C++ 範例）
-├── pyproject.toml                   # Python 套件定義（支援 `pip install -e .`）
+├── install.sh                       # Linux x86_64 自包含一鍵安裝腳本
+├── CMakeLists.txt                   # 頂層 CMake 建置腳本（編譯動態庫、視覺化工具、C++ 範例與測試）
+├── pyproject.toml                   # Python 套件定義（支援 `pip install -e .`、`kinectv2-demo`、`kinectv2-assets`）
 ├── LICENSE / NOTICE                 # Apache-2.0 開源授權條款與第三方元件聲明
 ├── include/kinectv2_sdk.h           # C 語言介面（`kv2_*`）與 C++17 封裝（`kv2::Device`）
 ├── src/kinectv2_sdk.cpp             # C++17 零拷貝多模態執行核心
 ├── src/tools/kinectv2_visualizer.cpp# 30 FPS SDL2 + OpenCV 四分割桌面即時視覺化工具
 ├── native/                          # `vvtechs_worker.c` 推論宿主與 `k4wcll_stub.c` 空殼原始碼
 ├── patches/libfreenect2_linux_sdk.patch # OpenCL 3.0 修正與 `close()` 關閉白燈修補檔
-├── python/kinectv2_sdk/             # Python 零拷貝套件（`KinectV2Sensor`、`KinectV2BodyTracker`）
+├── python/kinectv2_sdk/             # Python 零拷貝套件（`KinectV2Sensor`、`KinectV2BodyTracker`、`runtime_assets`）
 ├── scripts/
+│   ├── pack_ms_runtime_zip.py       # 跨平台零依賴微軟 SDK v2.0_1409 壓縮打包與驗證工具
 │   ├── build_libfreenect2.sh        # 自動套用修補檔並編譯安裝 libfreenect2
-│   ├── stage_linux_bundle.py        # 於 Windows 從官方 SDK v2.0_1409 打包執行時期檔案
+│   ├── build_windows_sdk.ps1 / .py  # Windows x64 免 MSVC 一鍵建置與安裝腳本
+│   ├── stage_linux_bundle.py        # 從壓縮檔、安裝檔或本機 SDK 整理執行時期目錄
 │   └── launch_visualizer.sh         # 啟動 30 FPS 本機視覺化視窗
+├── docs/                            # 三語自包含安裝教學與資料結構說明文件
 ├── examples/                        # `python_sdk_demo.py` 與 `cpp_sdk_demo.cpp` 最小範例
-└── tests/                           # 離線黃金基準一致性驗證腳本與基準測試集
+└── tests/                           # 離線黃金基準、Python API、資產驗證與 C++ 單元測試
 ```
 
 ---
@@ -164,4 +204,4 @@ xyz_m    = sensor.deproject_depth_to_camera(dx=256, dy=212, depth_mm=2000) # 深
 
 - **專案原始碼**：採用 [Apache License, Version 2.0](LICENSE) 開源授權（`Copyright 2026 barrydoooit`）。
 - **`libfreenect2` 修補檔**：`patches/libfreenect2_linux_sdk.patch` 對應上游 [OpenKinect/libfreenect2](https://github.com/OpenKinect/libfreenect2)（採用 Apache-2.0 與 GPL-2.0 雙授權）。
-- **微軟官方 SDK 執行時期檔案**：本倉庫**不包含亦不散佈**任何微軟專屬二進位檔與模型檔（如 `vvtechs.dll`、`*.xmplr`、`*.bin`、`*.mshdf`、`*.gbd`）。相關執行時期檔案須由使用者自行從合法安裝的官方 Microsoft Kinect for Windows SDK v2.0 提取，並受微軟官方授權條款約束；詳見 [NOTICE](NOTICE)。
+- **微軟官方 SDK 執行時期檔案**：本倉庫**不包含亦不散佈**任何微軟專屬二進位檔與模型檔（如 `vvtechs.dll`、`*.xmplr`、`*.bin`、`*.mshdf`、`*.gbd`）。本機產生的 `dist/kinectv2_ms_runtime_v2.0_1409.zip` 已列入 `.gitignore`，須由使用者自行從合法取得的官方 Microsoft Kinect for Windows SDK v2.0 提取，並受微軟官方授權條款約束；詳見 [NOTICE](NOTICE)。

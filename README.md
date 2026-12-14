@@ -4,28 +4,68 @@
 
 Low-overhead native Linux C/C++17 and zero-copy Python SDK for the **Microsoft Kinect v2** sensor, providing locked **30.0 FPS** streaming of `1920x1080` RGB, `512x424` millimeter Depth, Infrared, Registered RGB-D, `BodyIndex` masks, and **official Microsoft 25-joint 3D skeletons (`< 1 mm` parity with Windows SDK v2.0_1409, ~1.6 ms GPU inference)**.
 
+- **Self-Contained One-Command Setup Guide**: [English](docs/self_contained_setup.en.md) | [繁體中文](docs/self_contained_setup.zh-TW.md) | [简体中文](docs/self_contained_setup.zh-CN.md)
 - **Data Structures & Coordinate Reference**: [English](docs/data_structures.en.md) | [繁體中文](docs/data_structures.zh-TW.md) | [简体中文](docs/data_structures.zh-CN.md)
+
+---
+
+## One-Command Self-Contained Setup (Linux & Windows)
+
+Proprietary Microsoft Kinect SDK v2.0_1409 files are git-ignored and packaged once into a single portable archive `dist/kinectv2_ms_runtime_v2.0_1409.zip` (verified by SHA-256 and PE64 header checks, and auto-unpacked on demand).
+
+### 1. Generate `dist/kinectv2_ms_runtime_v2.0_1409.zip` (Once)
+
+```bash
+# Option A (Windows with Kinect SDK v2.0_1409 installed):
+python scripts/pack_ms_runtime_zip.py
+
+# Option B (Linux or Windows, directly from official KinectSDK-v2.0_1409-Setup.exe):
+python3 scripts/pack_ms_runtime_zip.py --from-installer /path/to/KinectSDK-v2.0_1409-Setup.exe
+
+# Option C (Linux or Windows, download official Microsoft installer & extract automatically):
+python3 scripts/pack_ms_runtime_zip.py --download-installer
+```
+
+### 2. Install Everything in One Command
+
+- **Linux x86_64** (system deps, udev rules, patched `libfreenect2`, PE64 worker, verified MS runtime unpack or automatic download/extraction from Microsoft if no local `.zip` is present, Wine64 + DXVK, C++ SDK + visualizer, `.venv`, and offline verification):
+  ```bash
+  ./install.sh
+  # Optional offline / custom-zip flags:
+  # ./install.sh --assets-zip /path/to/kinectv2_ms_runtime_v2.0_1409.zip --offline
+  ```
+- **Windows x64** (zero Visual Studio / MSVC required; auto-packages local SDK or downloads official Microsoft installer if no local `.zip` is present, builds `kinectv2_sdk.dll`, `freenect2.dll`, worker bundle, `.venv`, and runs verification):
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_sdk.ps1
+  # Optional offline / custom-zip flags: -AssetsZip .\dist\kinectv2_ms_runtime_v2.0_1409.zip -NoDownloadInstaller
+  ```
+
+See [docs/self_contained_setup.en.md](docs/self_contained_setup.en.md) for all flags, environment variables (`KINECTV2_ASSETS_ZIP`, `KINECTV2_RUNTIME_ROOT`), and `kinectv2-assets` CLI usage.
 
 ---
 
 ## Repository Layout
 
 ```text
-├── CMakeLists.txt                   # CMake build for libkinectv2_sdk.so, visualizer, and C++ demo
-├── pyproject.toml                   # PEP 621 Python package (`pip install -e .`)
+├── install.sh                       # One-command self-contained Linux x86_64 installer
+├── CMakeLists.txt                   # CMake build for libkinectv2_sdk.so, visualizer, C++ demo & tests
+├── pyproject.toml                   # PEP 621 Python package (`pip install -e .`, `kinectv2-demo`, `kinectv2-assets`)
 ├── LICENSE / NOTICE                 # Apache-2.0 license and third-party attribution notices
 ├── include/kinectv2_sdk.h           # Public C ABI (`kv2_*`) & C++17 RAII wrapper (`kv2::Device`)
 ├── src/kinectv2_sdk.cpp             # Zero-copy multi-modal C++17 runtime
 ├── src/tools/kinectv2_visualizer.cpp# 30 FPS SDL2 + OpenCV 4-pane desktop visualizer
-├── native/                          # Clean-room PE host (`vvtechs_worker.c`, `k4wcll_stub.c`)
+├── native/                          # Clean-room PE64 host (`vvtechs_worker.c`, `k4wcll_stub.c`)
 ├── patches/libfreenect2_linux_sdk.patch # OpenCL 3.0 fix + proper LED shutoff on device close
-├── python/kinectv2_sdk/             # Zero-copy Python SDK (`KinectV2Sensor`, `KinectV2BodyTracker`)
+├── python/kinectv2_sdk/             # Zero-copy Python SDK (`KinectV2Sensor`, `KinectV2BodyTracker`, `runtime_assets`)
 ├── scripts/
+│   ├── pack_ms_runtime_zip.py       # Cross-platform zero-dependency MS SDK v2.0_1409 zip packer & verifier
 │   ├── build_libfreenect2.sh        # Builds patched libfreenect2 from source
-│   ├── stage_linux_bundle.py        # Stages runtime bundle on Windows from Kinect SDK v2.0_1409
+│   ├── build_windows_sdk.ps1 / .py  # One-command Windows x64 zero-MSVC builder & installer
+│   ├── stage_linux_bundle.py        # Stages runtime bundle from zip, installer, or Windows SDK
 │   └── launch_visualizer.sh         # Launches the 30 FPS desktop visualizer
+├── docs/                            # Trilingual self-contained setup & data structure references
 ├── examples/                        # `python_sdk_demo.py` and `cpp_sdk_demo.cpp`
-└── tests/                           # Deterministic offline parity & Python API tests
+└── tests/                           # Offline parity, Python API, runtime assets & C++ unit tests
 ```
 
 ---
@@ -192,4 +232,4 @@ Hotkeys: `[R]` Reset skeleton background learner · `[G]` Toggle Registered RGB-
 
 - **Source Code**: Licensed under the [Apache License, Version 2.0](LICENSE) (`Copyright 2026 barrydoooit`).
 - **`libfreenect2` Patch**: `patches/libfreenect2_linux_sdk.patch` applies to [OpenKinect/libfreenect2](https://github.com/OpenKinect/libfreenect2), which is dual-licensed under Apache-2.0 and GPL-2.0.
-- **Microsoft Kinect SDK Runtime Assets**: This repository does **not** distribute any proprietary Microsoft DLLs or model files (`vvtechs.dll`, `*.xmplr`, `*.bin`, `*.mshdf`, `*.gbd`). Users stage those files from their own legitimately installed copy of the official Microsoft Kinect for Windows SDK v2.0 under Microsoft's applicable license terms. See [NOTICE](NOTICE) for details.
+- **Microsoft Kinect SDK Runtime Assets**: This repository does **not** distribute any proprietary Microsoft DLLs or model files (`vvtechs.dll`, `*.xmplr`, `*.bin`, `*.mshdf`, `*.gbd`). The local `dist/kinectv2_ms_runtime_v2.0_1409.zip` archive is git-ignored and generated locally by users from their own legitimately obtained copy of the official Microsoft Kinect for Windows SDK v2.0 under Microsoft's applicable license terms. See [NOTICE](NOTICE) for details.

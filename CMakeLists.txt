@@ -52,7 +52,7 @@ endif()
 
 find_package(Threads REQUIRED)
 
-set(SDK_RPATH "${FREENECT2_ROOT}/lib;/usr/local/cuda-12.6/lib64;/usr/local/cuda/lib64;$ORIGIN")
+set(SDK_RPATH "${FREENECT2_ROOT}/lib;${FREENECT2_ROOT}/lib64;/usr/local/cuda-12.6/lib64;/usr/local/cuda/lib64;$ORIGIN")
 
 add_library(kinectv2_sdk SHARED
     src/kinectv2_sdk.cpp

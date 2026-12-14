@@ -4,6 +4,7 @@ build*/
 bin/
 lib/
 dist/
+kinectv2_ms_runtime*.zip
 __pycache__/
 *.py[cod]
 *.egg-info/

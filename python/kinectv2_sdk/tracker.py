@@ -22,6 +22,9 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
+from .assets_contract import default_bundle_subdir_name, default_runtime_root
+from .runtime_assets import bundle_has_ms_assets, ensure_ms_runtime_assets
+
 KV2_REQ_MAGIC = 0x4B563242
 KV2_RESP_MAGIC = 0x4B563252
 
@@ -93,16 +96,38 @@ class KinectV2BodyTracker:
 
     def __init__(
         self,
-        worker_exe: os.PathLike | str,
+        worker_exe: Optional[os.PathLike | str] = None,
         dll_dir: Optional[os.PathLike | str] = None,
         wine_binary: str = "wine64",
         wineprefix: Optional[str] = None,
         use_warp: bool = False,
         use_dxvk: bool = True,
         transport: str = "stdio",
+        assets_zip: Optional[os.PathLike | str] = None,
+        auto_unpack_assets: bool = True,
     ) -> None:
-        self.worker_exe = Path(worker_exe).resolve()
-        self.dll_dir = Path(dll_dir).resolve() if dll_dir is not None else None
+        repo_root = Path(__file__).resolve().parents[2]
+        rt_root = default_runtime_root()
+        if worker_exe is None:
+            self.worker_exe = self._resolve_default_worker_exe(repo_root=repo_root, runtime_root=rt_root)
+        else:
+            self.worker_exe = Path(worker_exe).expanduser().resolve()
+        if not self.worker_exe.is_file():
+            raise FileNotFoundError(
+                f"vvtechs_worker.exe not found at {self.worker_exe}. "
+                "Run ./install.sh (Linux) or scripts/build_windows_sdk.ps1 (Windows) first."
+            )
+
+        self.dll_dir = Path(dll_dir).expanduser().resolve() if dll_dir is not None else None
+        asset_target = self.dll_dir if self.dll_dir is not None else self.worker_exe.parent
+        if auto_unpack_assets and not bundle_has_ms_assets(asset_target):
+            ensure_ms_runtime_assets(
+                asset_target,
+                assets_zip=assets_zip,
+                repo_root=repo_root,
+                runtime_root=rt_root,
+            )
+
         self._frame_counter = 0
         self._sock: Optional[socket.socket] = None
         self._xvfb_proc: Optional[subprocess.Popen] = None
@@ -113,9 +138,14 @@ class KinectV2BodyTracker:
         if sys.platform != "win32":
             resolved_wine = shutil.which(wine_binary)
             if resolved_wine is None and wine_binary == "wine64":
-                local_wine = Path.home() / ".local" / "bin" / "wine64"
-                if local_wine.exists():
-                    resolved_wine = str(local_wine)
+                for fallback in (
+                    str(Path.home() / ".local" / "bin" / "wine64"),
+                    shutil.which("wine"),
+                    str(Path.home() / ".local" / "bin" / "wine"),
+                ):
+                    if fallback and Path(fallback).is_file() and os.access(fallback, os.X_OK):
+                        resolved_wine = fallback
+                        break
             if use_dxvk and not use_warp and not env.get("DISPLAY") and not env.get("WAYLAND_DISPLAY"):
                 env["DISPLAY"] = self._ensure_headless_x11()
             cmd.append(resolved_wine or wine_binary)
@@ -125,6 +155,8 @@ class KinectV2BodyTracker:
                 env.setdefault("WINEDLLOVERRIDES", "wineusb.sys,winebus.sys=d;d3d11,dxgi,msvcr110,msvcp110,k4wcll=n,b")
             if wineprefix is not None:
                 env["WINEPREFIX"] = str(wineprefix)
+            elif "WINEPREFIX" not in env and (Path.home() / ".wine-kinectv2").is_dir():
+                env["WINEPREFIX"] = str(Path.home() / ".wine-kinectv2")
 
         tcp_port = 0
         if transport == "stdio":
@@ -169,6 +201,28 @@ class KinectV2BodyTracker:
             if self._sock is None:
                 self._proc.kill()
                 raise TimeoutError(f"Timed out connecting to vvtechs_worker TCP port {tcp_port}: {last_err}")
+
+    @staticmethod
+    def _resolve_default_worker_exe(repo_root: Path, runtime_root: Path) -> Path:
+        env_worker = os.environ.get("KV2_WORKER_EXE")
+        if env_worker:
+            return Path(env_worker).expanduser().resolve()
+        subdir = default_bundle_subdir_name()
+        alt_subdir = "kinectv2_linux_bundle" if subdir == "kinectv2_windows_bundle" else "kinectv2_windows_bundle"
+        candidates = [
+            repo_root / "dist" / subdir / "vvtechs_worker.exe",
+            repo_root / "dist" / alt_subdir / "vvtechs_worker.exe",
+            runtime_root / "dist" / subdir / "vvtechs_worker.exe",
+            runtime_root / "dist" / alt_subdir / "vvtechs_worker.exe",
+        ]
+        for cand in candidates:
+            if cand.is_file():
+                return cand.resolve()
+        searched = ", ".join(str(c) for c in candidates)
+        raise FileNotFoundError(
+            f"Could not locate vvtechs_worker.exe (searched: {searched}). "
+            "Pass worker_exe explicitly or run ./install.sh / scripts/build_windows_sdk.ps1."
+        )
 
     def _send_and_recv(self, code: int, payload: bytes = b"", flags: int = 0) -> Tuple[int, int, bytes]:
         hdr = struct.pack("<IIII", KV2_REQ_MAGIC, code, len(payload), flags)
